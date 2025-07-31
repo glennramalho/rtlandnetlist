@@ -1,0 +1,622 @@
+#!/usr/bin/perl
+################################################################################
+# Copyright (c) 2025 Glenn Ramalho
+################################################################################
+# File: vcdtostil
+# Author: Glenn Ramalho
+################################################################################
+# Description: This script attempts to print a hierarchy of a structural verilog
+#   netlist with some basic metrics.
+################################################################################
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+################################################################################
+
+$progname=$0;
+$progname=~s#.*/##;
+$version = '$Id$' . "\n";
+$usage=
+"usage: $progname [-hV]
+       $progname -i in.vcd -o out.stil config\n";
+$help="
+This program reads in a VCD file and converts it to SKIL. For this it needs
+a conversion file which explains which signals should be extracted and if
+there are some properties.
+
+-h     help
+-V     Version
+-d     debug
+-i     specifies input file, if .gz is present it will be uncompressed.
+-o     specifies output file, if .gz is present it will be compressed.
+config Configuration file to use
+
+The format of the configuration should be as a list of signals to extract, the
+clock, and additional parameters. The order is irrelevant.
+
+# comment
+period <per>          # for example 20ns or 50ns
+testname <name>       # no quotes
+noflat <true|false>   # optional, default is false. Flattens busses if false.
+clk <full_clk_path> <ne|pe> # ex: clk .tb.dut.clk pe
+in <path>             # path to input to extract. No bus widths or ranges.
+out <path>            # Outputs, require check every cycle
+inout <path>          # InOuts, require check every cycle
+
+# Additionally out and inout can take some extra args:
+en=[!]<s1>            # Compare Enable, if high output must match pattern.
+                      # If low, it is a don't care. ! can invert the signal.
+oe=[!]<s1>            # For inout only, indicates output enable. If low, the
+                      # signal drives High-Z. Again, ! can invert the signal.
+match=<bus1>          # By default the pattern must match exactly if the en
+                      # is high. If match is set to a bus, the value in it
+                      # will be used to indicate which bits must be matched.
+                      # Ex: if when en goes high, the bus match has 1xx01
+                      # then the first bit must be 1, the second 0, and the
+                      # third, and fourth will be ignored, fifth must be 1 and
+                      # after this all bits will be ignored.
+";
+
+use Getopt::Std;
+getopts('hVi:o:d') || die $usage;
+
+if ($opt_h) {
+   printf $usage;
+   printf $help;
+   exit 0;
+}
+if ($opt_V) {
+   printf $version;
+   exit 0;
+}
+if (@ARGV != 1 || ! $opt_i || ! $opt_o) {
+   die $usage;
+}
+
+# Now we need to read in the config file
+$config = $ARGV[0];
+open (CONFIG, "<", $config) || die "$progname: $config: $!\n";
+while(<CONFIG>) {
+   chomp;
+   s/#.*//;
+   s/^\s+//;
+   s/\s+$//;
+   next if /^$/;
+   @_ = split /\s+/;
+   
+   # Input Lines
+   if ($_[0] eq "in" && $#_ != 1) {
+      die "$progname: ${config}[$.]: wrong number of arguments\n";
+   } elsif ($_[0] eq "in") {
+      push @inputs, $_[1];
+      $extract{$_[1]} = 1;
+      $dir{$_[1]} = "in";
+      print "$progname: ${config}[$.]: in $_[1]\n" if $opt_d;
+
+   # Clock
+   } elsif ($_[0] eq "clk" && $#_ != 2) {
+      die "$progname: ${config}[$.]: wrong number of arguments\n";
+   } elsif ($_[0] eq "clk" && $_[2] ne "ne" && $_[2] ne "pe") {
+      die "$progname: ${config}[$.]: syntax error\n";
+   } elsif ($_[0] eq "clk" && $clk ne "") {
+      die "$progname: ${config}[$.]: only one clock allowed\n";
+   } elsif ($_[0] eq "clk") {
+      $clk = $_[1];
+      $edge = $_[2];
+      push @inputs, $_[1];
+      $extract{$_[1]} = 1;
+      $dir{$_[1]} = "in";
+      print "$progname: ${config}[$.]: clk{$edge} $_[1]\n" if $opt_d;
+
+   # Output and Inout
+   } elsif (($_[0] eq "out" || $_[0] eq "inout") && $#_ < 1) {
+      die "$progname: ${config}[$.]: wrong number of arguments\n";
+   } elsif ($_[0] eq "out" || $_[0] eq "inout") {
+      if ($_[0] eq "out") { push @outputs, $_[1]; }
+      else { push @inouts, $_[1]; }
+      $extract{$_[1]} = 1;
+      $dir{$_[1]} = $_[0];
+
+      # These have some optional fields. These always have the format A=B.
+      foreach $n (2..$#_) {
+         $_ = $_[$n];
+         # The format is card=sig. The dir variable is the type. It is basically
+         # the signal name with an "n" tacked on if it is inverted.
+         if ($_ !~ /^([^=]+)=([^=]+)$/) {
+            die "$progname: ${config}[$.]: syntax error\n";
+         }
+         $card = $1; $sig = $2; $dir = $1;
+         if ($sig =~ s/^\!//) { $dir = "n" . $dir; }
+
+         # Now we check the option to make sure it is legal for the context and
+         # store the value.
+         if ($dir eq "en" || $dir eq "nen") {
+            # We record the signal that it needs to be extracted, it is an
+            # enable and the type as en or nen.
+            $enable{$_[1]} = $sig;
+            $dir{$enable{$_[1]}} = $dir;
+            $extract{$sig} = 1;
+         } elsif ($dir eq "match") {
+            # For match we do the same.
+            $match{$_[1]} = $sig;
+            $dir{$match{$_[1]}} = $dir;
+            $extract{$sig} = 1;
+         } elsif ($dir eq "nmatch") {
+            # For match we do the same.
+            die "$progname: ${config}[$.]: match cannot take the ! inversion\n";
+         } elsif (($dir eq "oe" || $dir eq "noe") && $_[0] eq "inout") {
+            # The OE only applies to inouts as regular outputs do not need them.
+            $oe{$_[1]} = $sig;
+            $dir{$oe{$_[1]}} = $dir;
+            $extract{$sig} = 1;
+         # Anything else is just wrong.
+         } else {
+            die "$progname: ${config}[$.]: unrecognized option $card for signal type $_[0]\n";
+         }
+      }
+
+   # noflat
+   } elsif ($_[0] eq "noflat" && $#_ != 1) {
+      die "$progname: ${config}[$.]: syntax error\n";
+   } elsif ($_[0] eq "noflat" && $_[1] eq "true") {
+      $noflat = 1;
+   } elsif ($_[0] eq "noflat" && $_[1] eq "false") {
+      $noflat = 0;
+   } elsif ($_[0] eq "noflat") {
+      die "$progname: ${config}[$.]: noflat must be set to true or false\n";
+
+   # Other settings
+   } elsif ($_[0] eq "period") {
+      $period = $_[1];
+   } elsif ($_[0] eq "testname") {
+      $testname = $_;
+      $testname =~ s/^[^\s]*\s//;
+
+   # Unknown
+   } else {
+      die "$progname: ${config}[$.]: did not recongize line.\n";
+   }
+}
+close CONFIG;
+
+if ($opt_d) {
+   foreach $_ (@inputs, @outputs, @inouts) {
+      print "- Signal $_, dir = $dir{$_}, $enable{$_}/$dir{$enable{$_}}, $oe{$_}/$dir{$oe{$_}}\n";
+   }
+}
+
+# Now we can open the VCD file
+if ($opt_i =~ m/\.gz$/) {
+   open (VCD, "gunzip -c $opt_i|") || die "$progname: $opt_i: $!\n";
+} else {
+   open (VCD, $opt_i) || die "$progname: $opt_i: $!\n";
+}
+
+# Now we look for the signal table to find the desired signals.
+$scope = "";
+while(<VCD>) {
+   # If we hit the end we exit.
+   last if (/\$enddefinitions/);
+   # First we look for the signal table. We only care about $var, $scope and
+   # $endscope. We only care about toplevel signals as those are the only ones
+   # that will 
+   chomp;
+   s/^\s+//;
+   s/\s+$//;
+   @_ = split /\s+/;
+   next if ($_[0] ne '$scope' && $_[0] ne '$upscope' && $_[0] ne '$var');
+
+   # Now we know we have one of the lines we care about so we can check it.
+   # First we do the scopes.
+   if ($_[0] eq '$scope') {
+      $scope .= ".$_[2]";
+      print "- Current scope $scope\n";
+      next;
+   }
+   elsif ($_[0] eq '$upscope') {
+      $scope =~ s#\.[^\.]*$##;
+      next;
+   }
+
+   # Now we have a variable line, so we process it.
+   $name = "$scope.$_[4]";
+   $type = $_[1];
+   $width = $_[2];
+   $code = $_[3];
+   # We ignore the parameters as there is no way to test them.
+   if ($type eq "parameter") {
+      ;
+   # Now we look at it. If it is a bus, we need to extract the width.
+   } elsif ($width > 1) {
+      # If this is the clock, we quit.
+      if ($name eq $clock) { die "$progname: ${opt_i}[$.]: signal $name is defined as a clock but is not single bit.\n"; }
+      # If the width is more than 1, we need to get the bus definition and
+      # break it up into the components.
+      $busdef = $_[5];
+      if ($busdef =~ /\[([0-9]+):([0-9]+)\]/) {
+         if ($1 > $2) { $busmin = $2; $busmax = $1; }
+         else { $busmin = $1; $busmax = $2; }
+      # If we do not see a bus definition, this must be one of the cases when
+      # the definition is standard. So we go with the zero to width-1.
+      } else {
+         $busmax = $width - 1;
+         $busmin = 0;
+      }
+   }
+   else { $busdef = ""; $busmin = 0, $busmax = 0; }
+
+   # If the signal is not selected to be extracted, we dump it.
+   next if ($extract{$name} eq "");
+
+   # If it is already set to be extracted, we issue a warning
+   if ($extract{$name} ne "1") {
+      warn "$progname: ${opt_i}[$.]: repeated $name\n";
+      next;
+   }
+
+   # Any lines remaining, must be valid so we store.
+   $extract{$name} = $code;
+   $code{$code} = $name;
+   $width{$name} = $width;
+   $busdef{$name} = $busdef;
+   $busmax{$name} = $busmax;
+   $busmin{$name} = $busmin;
+
+   print ("- found $name, code = $extract{$name}, width $width{$name}, range $busdef{$name}\n") if $opt_d;
+}
+
+# We find signals that were not matched
+foreach (keys %extract) {
+   if ($extract{$_} eq "1") {
+      warn "$progname: $opt_i: could not match $_\n";
+   }
+}
+
+# And we generate the output
+if ($opt_o =~ m/\.gz$/) {
+   open (STIL, "| gzip -v9 > $opt_o") || die "$progname: $opt_o: $!\n";
+} else {
+   open (STIL, ">$opt_o") || die "$progname: $opt_o: $!\n";
+}
+
+# STIL's bus format is a bit wierd, it makes sense being it is tester's lingo,
+# but it is not what a verilog designer would expect. So we work on it.
+sub decl {
+   local($path, $sig, $dir) = @_;
+   if ($width{$path} > 1) {
+      # If it is set to noflat, we then can put the busses as is.
+      if ($noflat) {
+         # We create a string with the bus declaration and we print it.
+         $busdecl{$path} = "${sig}[$busmax..$busmin]";
+         print STIL "   $busdecl{$path} $dir;\n";
+
+      # If we are flattening the busses, we then create one pin per bit
+      # and put each one of them in the bus declaration.
+      } else {
+         for($i = $busmin{$path}; $i <= $busmax{$path}; $i = $i + 1) {
+            print STIL "   $sig$i $dir;\n";
+
+            # We now build a string for the bus declaration.
+            if ($busdecl{$path} eq "") { $busdecl{$path} = "$sig$i"; }
+            else { $busdecl{$path} = "$sig$i + $busdecl{$path}"; }
+         }
+      }
+   }
+   else {
+      print STIL "   $sig $dir;\n";
+      # We also build the ALL bus
+      if ($all eq "") { $all = $sig; }
+      else { $all = "$all + $sig"; }
+   }
+}
+
+################################################################################
+# Output
+################################################################################
+# First we put the header.
+print STIL "STIL 1.0;\n\n";
+
+# Now we put the signal declarations ###########################################
+print STIL "Signals {\n";
+foreach (@inputs) {
+   # When we output the signal name we strip the scope as STIL is used for
+   # testers, so we will only be refering to external signals.
+   $path = $_;
+   $sig{$path} = $path;
+   $sig{$path} =~ s#.*\.##;
+   decl($path, $sig{$path}, "In");
+}
+foreach (@outputs) {
+   $path = $_;
+   $sig{$path} = $path;
+   $sig{$path} =~ s#.*\.##;
+   decl($path, $sig{$path}, "Out");
+}
+foreach (@inouts) {
+   $path = $_;
+   $sig{$path} = $path;
+   $sig{$path} =~ s#.*\.##;
+   decl($path, $sig{$path}, "InOut");
+}
+
+print STIL "}\n\n";
+
+# And we put the Bus Declarations ##############################################
+print STIL "SignalGroups {\n";
+
+foreach $path (keys %busdecl) {
+   $busname = $sig{$path} . "_BUS";
+   print STIL "   $busname = '$busdecl{$path}';\n";
+   if ($all eq "") { $all = $busname; }
+   else { $all = "$all + $busname"; }
+}
+print STIL "   ALL = '$all';\n";
+print STIL "}\n\n";
+
+# And we now put in a template for the window. #################################
+print STIL <<EOF;
+Timing "$testname Basic" {
+   WaveformTable Wf {
+      Period '$period'
+      Waveforms {
+EOF
+foreach $path (@inputs) {
+   print STIL "         $sig{$path} { 01 { ... }}\n";
+}
+foreach $path (@outputs) {
+   print STIL "         $sig{$path} { HLZX { ... }}\n";
+}
+foreach $path (@inouts) {
+   print STIL "         $sig{$path} { 01 { .... }}\n";
+   print STIL "         $sig{$path} { HLZX { .... }}\n";
+}
+
+print STIL <<EOF;
+      }
+   }
+}
+
+PatternBurst "$testname Burst" {
+   PatList { "$testname Pattern"; }
+}
+
+PatternExec {
+   Timing "$testname Burst";
+   PatternBurst "$testname Burst";
+}
+
+EOF
+
+# Generate Pattern #############################################################
+print STIL "Pattern \"$testname Pattern\" {\n";
+print STIL "   W Wf;\n";
+
+# When we have a clock, we always will print the previous vector, as we want
+# to first count how many we have before printing it.
+$lastcnt = 0; $lastv = ""; $lasttime = 0;
+sub printlastv() {
+   # If lastv is blank, there is nothing to do.
+   return if $lastv eq "";
+
+   # If there is more than one V counted, we print the lastV in a loop.
+   if ($lastcnt > 1) {
+      print STIL "   Loop $lastcnt { // \@$lasttime\n";
+      print STIL "   $lastv\n";
+      print STIL "   }\n";
+   # If not, we just print it once.
+   } else {
+      print STIL "$lastv // \@$lasttime\n";
+   }
+}
+
+sub convertv {
+   local($pat, $oesig, $ensig, $matchsig, $matchtime) = @_;
+   local($oe, $ne);
+
+   if ($oesig eq "") { $oe = 1; }
+   elsif ($value{$oesig} eq "0" && $dir{$oesig} eq "noe") { $oe = 1; }
+   elsif ($value{$oesig} eq "1" && $dir{$oesig} eq "oe") { $oe = 1; }
+   else { $oe = 0; }
+   if ($ensig eq "") { $en = 1; }
+   elsif ($value{$ensig} eq "0" && $dir{$ensig} eq "nen") { $en = 1; }
+   elsif ($value{$ensig} eq "1" && $dir{$ensig} eq "en") { $en = 1; }
+   else { $en = 0; }
+
+   # We store the current value for debug.
+   $opa = $pat;
+
+   # Now we try to find out if there is a match.
+   # And now we try to find out
+   if (! $oe) { ; } # OE is low, there is no output so no check
+   elsif (! $en) {
+      # EN is low, there is no check, so we replace all bits with X.
+      $pat =~ y/01/XX/;
+   } elsif ($matchsig eq "") {
+      # If there is no matchsig, we can just send whatever we found.
+      $pat =~ y/01/LH/;
+      print "$opa->$pat EN:$en:$ensig \@$time\n" if $opt_d;
+   } else {
+      # If there is a match bus, we then need to find out where we are to find
+      # out if we should match or ignore this bit.
+      $match = $value{$matchsig};
+      if ($matchtime >= $clktick) { $delta = 0; }
+      else { $delta = $clktick - $matchtime - 1; }
+
+      if (length($match)-1 < $delta) { $newval = 'X'; }
+      else { $newval = substr $match, -$delta-1, 1; }
+
+      #$pat =~ y/01/${newval}${newval}/;
+      $pat =~ s/0/${newval}/g;
+      $pat =~ s/1/${newval}/g;
+      $pat =~ y/01/LH/;
+      print "$opa->$pat MATCH=$match <D=$clktick-$matchtime-1 = $delta> ch<$newval> \@$time\n" if $opt_d;
+   }
+
+   return $pat;
+}
+
+# This function will then decide what to do. It generates the new V and decides
+# if it needs to be printed or not.
+sub dumpall {
+   local($clk, $time) = @_;
+   local($ins, $outs, $inouts) = ("", "", "");
+   local($v, $path, $type, $env);
+   # For the inputs, we make sure clk is 1, the rest is a simple dump.
+   foreach $path (@inputs) {
+      print "i:$path-$clk:$value{$path}\n" if $opt_d;
+      if ($clk eq $path) { $ins .= "1"; }
+      else { $ins .= $value{$path}; }
+   }
+
+   # For outputs we use a different notation, using L, H, Z, and X.
+   foreach $path (@outputs) {
+      # We first grab the value.
+      $v = $value{$path};
+      $o = $v;
+
+      # Then we replace all 0 and 1 to L/H or X.
+      $v = convertv($v, "", $enable{$path}, $match{$path},
+         $matchrise{$enable{$path}});
+
+      # And we add it to the outputs.
+      $outs .= $v;
+   }
+
+   # The inouts, we drive or sample, depending on OE and EN.
+   foreach $path (@inouts) {
+      # We first grab the value.
+      $v = $value{$path};
+      $o = $v;
+
+      # Depending on OE, we keep it as is or convert as an output.
+      $v = convertv($v, $oe{$path}, $enable{$path}, $match{$path},
+         $matchrise{$enable{$path}});
+
+      # And we add it to the outputs.
+      $inouts .= $v;
+   }
+
+   # And we generate the new V line.
+   $v = "   V { ALL=$ins$outs$inouts; }" ;
+   print "-- V { ALL=$ins!$outs!$inouts; } \@$time\n" if $opt_d;
+
+   # If we have no clock, we need to dump what we have.
+   if ($clk eq "") {
+      print STIL "$v // \@$time\n";
+      return;
+   }
+
+   # Now we compare the statement to the previous one. If it is different, we
+   # print the previous one. If it is the same we count a repetition.
+   if ($v eq $lastv) { $lastcnt = $lastcnt + 1; }
+   else {
+      # We got a different V, so we print the last V.
+      printlastv();
+
+      # Now we store the new V into last V and count it as 1.
+      $lastcnt = 1;
+      $lastv = $v;
+      $lasttime = $time;
+   }
+}
+
+# And we extract the data. We extract and dump as the data section can be huge,
+# so it is best not to try to bring it all into memory at once.
+$time = 0; $triggered = 0; $clktick = 0;
+while (<VCD>) {
+   # When we see time advancing, we have some processing to do.
+   if (/^#([0-9]+)/) {
+      $nexttime = $1;
+
+      # If we see the first time advance we print the initial values. We
+      # need to do this as VCD is not very consistent on the way to print
+      # the first values, sometimes it shows up at time0 sometimes at some
+      # initial $dumpall, and so on. We also do this for when we have a
+      # simulation without a clock.
+      if ($time == 0 && $1 > 0 || $clk eq "") { dumpall("", $time); }
+
+      # If we instead saw a clock trigger, we then dump the clock edge.
+      elsif ($triggered) { dumpall($triggered, $time); $triggered = 0; }
+
+      # Then we advance the time.
+      $time = $1;
+      next;
+   }
+   # Real and Binary busses
+   if (/^([rb])([^ ]*) (\S+)/ && $code{$3} ne "") {
+      $path = $code{$3};
+      $value = $2;
+      $value =~ y/xz/XZ/;
+      if ($1 eq "b") {
+         # VCD does not require all bits to be expressed, so if we are missing
+         # some we need to extend it.
+         $extendbit = substr $value, -1, 1;
+         $value{$path} = ($extendbit x ($width{$path}-length($value))) . $value;
+      } else { $value{$path} = $value + 0.0; }
+      if ($opt_d) { print "- BUS $path=$value{$path} \@$time\n"; }
+
+      # There can't be a clock in the busses, so we can ignore it here.
+      next;
+   }
+   # Single bit
+   elsif (/^([xzXZ01])(\S+)/ ne "" && $code{$2} ne "") {
+      $path = $code{$2};
+      $value = $1;
+      $value =~ y/xz/XZ/;
+
+      # It seems VCD is not always consistent, sometimes reporting signals
+      # without having had had a change. So we skip the unchanged cases.
+      if ($value ne $value{$path}) {
+         # We now update the value
+         $value{$path} = $value;
+
+         # If we saw an edge on an enable, we take note as there is a tick
+         # counter for the enable match. We only care about one edge.
+         if ($dir{$path} eq "en" && $value eq "1"
+               || $dir{$path} eq "nen" && $value eq "0") {
+            $matchrise{$path} = $clktick;
+            $matchpat{$path} = $clktick;
+            if ($opt_d) { print "- EN $path=$value tick=$clktick \@$time\n"; }
+         }
+
+         # If this is the clock, we need to print it.
+         elsif ($clk eq $path && $time > 0) {
+            # If we saw a clock triggered, we take note. We do not issue it yet,
+            # we wait for the clock to advance to make sure all signals at this
+            # time get included in this clock.
+            if ($opt_d) { print "- CLOCK $path=$value \@$time\n"; }
+            if ($value{$path} eq "0" && $edge eq "ne") {
+               $triggered = $clk;
+               $clktick = $clktick + 1;
+            } elsif ($value{$path} eq "1"&& $edge eq "pe") {
+               $triggered = $clk;
+               $clktick = $clktick + 1;
+            }
+         }
+      # If it is not a clock trigger, we just print it.
+      } else {
+         if ($opt_d) { print "- $path=$value \@$time\n"; }
+      }
+
+      next;
+   }
+
+   # If there is no clock, we just dump every change. If there is a clock, we
+   # only do it on the clock.
+}
+
+# If we have a clock, we might still have a line waiting to be printed. So we
+# dump it.
+if ($clk ne "" && $lastcnt > 0) { printlastv(); }
+
+print STIL "}\n";
+
+close STIL;
