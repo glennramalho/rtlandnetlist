@@ -221,68 +221,106 @@ while (<STIL>) {
 
    # Most statements follow the pattern keyword, optional arg, optional attrs.
    elsif (s/^Signals\s+//) {
+      # The format is the keyword, an optional name in quotes and a braced
+      # entry.
       $l = "";
-      until(eof(STIL) || $l =~ m/^\s*}\s*$/) {
-         $l = <STIL>;
-         $_ = $_ . more("" . $l);
-      }
-      s/^\{//; s/\}$//;
-      #($nameblock, $rem) = extract_quotelike($_);
-      #($signals{$nameblock}, $rem) = extract_bracketed($rem);
+      do {
+         ($nameblock, $rem) = extract_quotelike($_);
+         ($signalgroups{$nameblock}, $rem) = extract_bracketed($rem);
+         if ($rem !~ m/^\s*$/) { $_ = $_ . more("" . <STIL>); }
+      } until(eof(STIL) || $rem eq "");
+      s/^\s*{\s*//; s/\s*}\s*$//;
       $signals{$nameblock} = $_;
       $pins = $signals{$nameblock};
       @pins = split /\s*;\s*/, $pins;
+
       # Right now we do not support busses.
       $pos = 0;
-      foreach $pin (@pins) {
-         $pin{$pin} = 1;
+      foreach $decl (@pins) {
+         # We first parse the declaration to extract the elements.
+         $decl =~ m/([^\s\[\]]+)(\[.*\])?\s+(.*)/;
+         $name = $1;
+         $busdecl = $2;
+         $dir{$name} = $3;
+         $busdecl =~ s/\.\./:/;
+         $busdecl{$name} = $busdecl;
+         # The position is important as it guides the patterns.
          $pos{$pin} = $pos;
-         print "$pin, w=$pin{$pin}, $pos\n";
-         $pin =~ s/[{}]//;
-         next if $pin =~ /^\s*$/;
-         $pin =~ s/(\S+)\s+InOut/wire $1/;
-         $pin =~ s/(\S+)\s+In/reg $1/;
-         $pin =~ s/(\S+)\s+Out/wire $1/;
-         print SV "$pin;\n";
+
+         # We print the debug.
+         if ($opt_d) {
+            print "$name <$pos> ";
+            if ($scanin{$name}) { print " scanin:"; }
+            if ($scan{$name}) { print $scan{$name}; }
+            print "$busdecl: dir=$dir{$name}\n";
+         }
+
+         # Now we generate the SV declaration.
+         if ($busdecl{$name} eq "InOut") {
+            print "wire $busdecl{$name} $name;\n";
+         }
+         printf SV "%s %s$name;\n",
+            ($dir{$name} eq "In") ? "reg" : "wire",
+            ($busdecl{$name} ne "") ? "$busdecl{$name} " : "";
+
+         # And we increment the position.
          $pos = $pos + 1;
       }
       print SV "\n";
    }
    # Most statements follow the pattern keyword, optional arg, optional attrs.
    elsif (s/^SignalGroups\s+//) {
-      # We need to grab an element. We go until we find a lone brace. Not ideal
-      # but simple.
-      $l = "";
-      until(eof(STIL) || $l =~ m/^\s*}\s*$/) {
-         $l = <STIL>;
-         $_ = $_ . more("" . $l);
-      }
+      # The format is the keyword, an optional name in quotes and a braced
+      # entry.
+      do {
+         ($nameblock, $rem) = extract_quotelike($_);
+         ($signalgroups{$nameblock}, $rem) = extract_bracketed($rem);
+         if ($rem !~ m/^\s*$/) { $_ = $_ . more("" . <STIL>); }
+      } until(eof(STIL) || $rem eq "");
       s/^\s*{\s*//; s/\s*}\s*$//;
-      $signalgroups{$namedblock} = $_;
+
       # We gather the SignalGroup set.
-      #($nameblock, $rem) = extract_quotelike($_);
-      #$signalgroups{$nameblock} = extract_bracketed($rem);
+      $signalgroups{$namedblock} = $_;
 
       # Now we replace the braces with angle brackets, to make it easier to
       # parse. We also replace the semicolons in brackets with something else.
       s/\{/</g; s/\}/>;/g;
       while(s/\<([^<>]*);([^<>]*)\>/<$1!$2>/) {}
-      print "$_\n";
 
       # Now we split by semicolons to separate the commands.
+      s/^\s+//; s/\s+$//;
       @_ = split /\s*;\s*/, $_;
 
       # We can now break the signal groups into group name, members and options.
       foreach $el (@_) {
-          print ">> $el\n";
-          $el =~ s/^\s+//; $el =~ s/\s+$//; $el =~ s/\s*=\s*/=/;
+          # We extract the options.
           $el =~ s/\s*\<(.*)\>\s*//;
           $opt = $1;
-          $el =~ m/(.*)=(.*)/;
+          # We need to extract the group name and the assignment.
+          $el =~ m/(\S+)\s*=(.+)/;
           $name = $1; $members = $2;
+          # Now we get the members of the group.
+          $members =~ s/[\’\`\"\']//g;
+          $members =~ s/^\s+//; $members =~ s/\s+$//;
           @members = split /\s*\+\s*/, $members;
           $signalgroup{$name} = [ @members ];
+          # And we need to find out if we have any supported options.
+          if ($opt =~ m/(ScanIn|ScanOut)\s+([0-9]+)/) {
+             $scan{$name} = $2;
+             if ($1 eq "ScanIn") { $scanin{$name} = 1; }
+          }
           $opt{$name} = $opt;
+
+          # Print the debug statement.
+          if ($opt_d) {
+             print "$name ";
+             if ($scan{$name}) {
+                print "<scan ";
+                if ($scanin{$name}) { print "in:" } else { print "out:" }
+                print "$scan{$name}> ";
+             }
+             print "= ", join(':', @members), "\n";
+          }
       }
    }
    # And at the top we need to look out for top elements.
