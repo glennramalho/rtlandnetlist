@@ -73,22 +73,6 @@ if ($opt_o =~ m/\.gz$/) {
    open (SV, ">$opt_o") || die "$progname: $opt_o: $!\n";
 }
 
-print SV <<EOF;
-module test;
-
-typedef enum {s0, s1, sX, sZ, sP, iL, iH, iX, iZ, _U} sig_t;
-sig_t drive[];
-
-function void setv(input sig_t pat[]);
-int i;
-begin
-   for (i = 0; i < \$right(pat); i = i + 1) begin
-      if (pat[i] != _U) drive[i] = pat[i];
-   end
-end
-endfunction
-EOF
-
 $O = "\{";
 $C = "\}";
 
@@ -178,6 +162,78 @@ sub wfctosv {
    $v =~ s/([LHlh])/i\1/g;
    $v =~ s/ /_U/g;
    return $v;
+}
+
+###################
+# Subroutine: begin_sv()
+#
+# Generates the header for the SV file.
+#
+sub begin_sv {
+   print SV "module test(\n";
+
+   # We begin with the module header.
+   foreach $pos (0..$#pinnames) {
+      $name = $pinnames[$pos];
+      if ($dir{$name} eq "InOut") {
+         print SV "   inout $busdecl{$name} $name";
+
+      # Input and output are inverted as the direction has the perspective of
+      # the DUT.
+      } elsif ($dir{$name} eq "In") {
+         print SV "   output reg $busdecl{$name} $name";
+      } else {
+         print SV "   input $busdecl{$name} $name";
+      }
+      # If it is not the last one, we need a comma.
+      if ($pos != $#pinnames) { print SV ",\n"; }
+      else { print SV "\n"; }
+   }
+   print SV "   );\n\n";
+
+   # The inouts need a drive assign.
+   foreach $name (@pinnames) {
+      if ($dir{$name} eq "InOut") {
+         print SV "reg drivelvl_", $name, ";\n";
+      }
+   }
+   foreach $name (@pinnames) {
+      if ($dir{$name} eq "InOut") {
+         print SV "assign $name = drivelvl_", $name, ";\n";
+      }
+   }
+   print SV "\n";
+
+   # Now we need the standard definitions,
+   print SV <<EOF;
+typedef enum {s0, s1, sX, sZ, sP, iL, iH, iX, iZ, _U} sig_t;
+sig_t drive[];
+
+function void setv(input sig_t pat[]);
+int i;
+begin
+   for (i = 0; i < \$right(pat); i = i + 1) begin
+      if (pat[i] != _U) drive[i] = pat[i];
+   end
+end
+endfunction
+
+// Add tasks for sigs...
+// task doX()...
+
+task wave(input sig_t pat[]);
+begin
+   fork
+EOF
+      for $sig (0..($pos-1)) {
+         print SV "      if (pat[$sig] != _U) do_$pinnames[$sig]();\n";
+      }
+print SV <<EOF
+   join
+end
+endtask
+
+EOF
 }
  
 ################################################################################
@@ -418,37 +474,12 @@ while (<STIL>) {
             print "$busdecl: dir=$dir{$name}\n";
          }
 
-         # Now we generate the SV declaration.
-         if ($busdecl{$name} eq "InOut") {
-            print "wire $busdecl{$name} $name;\n";
-         }
-         printf SV "%s %s$name;\n",
-            ($dir{$name} eq "In") ? "reg" : "wire",
-            ($busdecl{$name} ne "") ? "$busdecl{$name} " : "";
-
          # And we increment the position.
          $pos = $pos + 1;
       }
-      print SV "\n";
 
-      # Once we are done declaring the signals, we can begin the wave task.
-      print SV <<EOF;
-// Add tasks for sigs...
-// task doX()...
-
-task wave(input sig_t pat[]);
-begin
-   fork
-EOF
-      for $sig (0..($pos-1)) {
-         print SV "      if (pat[$sig] != _U) do_$pinnames[$sig]();\n";
-      }
-print SV <<EOF
-   join
-end
-endtask
-
-EOF
+      # Now that we have the signals we can begin generating the SV file
+      begin_sv();
    }
    # Most statements follow the pattern keyword, optional arg, optional attrs.
    elsif (s/^SignalGroups\s+//) {
