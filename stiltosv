@@ -76,10 +76,17 @@ if ($opt_o =~ m/\.gz$/) {
 print SV <<EOF;
 module test;
 
-typedef enum {S_0, S_1, S_X, S_Z, S_H, S_L, S_P} sig_t;
+typedef enum {s0, s1, sX, sZ, sP, iL, iH, iX, iZ, _U} sig_t;
+
+// Add tasks for sigs...
+// task doX()...
 
 task wave(input sig_t pat[8]);
 begin
+   fork
+   // Add code
+   // if (pat[x] != _U) doX(pat[x]);
+   join
 end
 endtask
 
@@ -95,13 +102,38 @@ sub more {
    return $l;
 }
 
+sub set {
+   local($bus, $set, @v) = @_;
+   local($p) = 0;
+   local($element, $incp);
+
+   # If bus is a simple signal, we then just set the value.
+   if ($pos{$bus} ne "") {
+      # Right now we do not support multi-bit signals. So we set the current
+      # position to this bit plus 1.
+      $v[$pos{$bus}] = substr($set, 0, 1);
+      $p = 1;
+   # If bus is a signal group, we need to break it up into the bits.
+   } else {
+      for $element ($signalgroup{$bus}) {
+         ($incp, @v) = set($element, substr($set, $p), @v);
+         $p = $p + $incp;
+      }
+   }
+   
+   return ($p, @v);
+}
+
 $storeline = "";
 $lvl = 0;
+@v = ();
+
 while (<STIL>) {
    $_ = $storeline . $_; $storeline = "";
    s#//.*##;
    s/^\s+//;
    s/\s+$//;
+   
 
    # If we see a close, we are done with a section. We then just pop it.
    # For some cases we also need to close the data in the file.
@@ -128,13 +160,47 @@ while (<STIL>) {
 
    # If we are in a call or pattern, we need to process the vectors.
    elsif ($stack[$#stack] eq "Pattern" || $stack[$#stack] eq "Call") {
-      if (/^[C|V]/) {
-         m/=\s*(.*);/;
-         $pat = $1;
-         $pat =~ s/\s//g;
-         $pat =~ s/(.)/S_$1,/g;
-         $pat =~ s/,$//;
-         print SV qq<${indent}wave('{$pat});\n>;
+      if (/^([C|V])/) {
+         # We got a C or V. We need to parse it.
+         print $_;
+         $type = $1;
+         @pats = split /\s+;\s+/, $_;
+         exit;
+         foreach $pat (@pats) {
+            $pat =~ m/(.*)\s*=\s*(.*)/;
+            $bus = $1; $set = $2;
+            # We got a pattern, so we first expand the WFC chars.
+            $set =~ s/\?//g;
+            while($set =~ s/\\([hd])([0-9a-fA-F]+)/?/) {
+               # If we got a h or d, we then need to convert it to binary.
+               $base = $1; $val = $2;
+               # We need to calculate the width. For hex it is easy. For decimal
+               # it is complicated. We go with 32 just to put something in, but
+               # it is actually supposed to be the width of the bus.
+               if ($base eq "h") { $w = length($val) * 4 }
+               else { $w = 32; }
+
+               # Now we convert to decimal if it is hex.
+               if ($base eq "h") { $val = oct("0x" . $val); }
+
+               $nv = sprintf("%0${width}b", $val);
+               s/\?/$nv/;
+            }
+            # Now we get rid of \w and spaces.
+            $set =~ s/\s//g;
+            $set =~ s/\\w//g;
+
+            # And we can now set the bits.
+            ($p, @v) = set($bus, $set, @v);
+         }
+         # If we are at a V, we then need to put the call.
+         if ($type eq "V") {
+            $pat = join(',', @v);
+            $pat =~ s/([01XxZz])/s\1/g;
+            $pat =~ s/([LHlh])/i\1/g;
+            $pat =~ s/ /_U/g;
+            print SV qq<${indent}wave('{$pat});\n>;
+         }
       } elsif (/^call\s+([\S]+)/) {
          print SV "proc_$1();\n";
       } elsif (/^Shift/) {
@@ -155,30 +221,69 @@ while (<STIL>) {
 
    # Most statements follow the pattern keyword, optional arg, optional attrs.
    elsif (s/^Signals\s+//) {
-      until(eof(STIL) || $_ =~ /;$/ && $_ !~ /$O/ || $_ =~ /$C$/) {
-         $_ = $_ . more("" . <STIL>);
+      $l = "";
+      until(eof(STIL) || $l =~ m/^\s*}\s*$/) {
+         $l = <STIL>;
+         $_ = $_ . more("" . $l);
       }
-      ($nameblock, $rem) = extract_quotelike($_);
-      ($signals{$nameblock}, $rem) = extract_bracketed($rem);
+      s/^\{//; s/\}$//;
+      #($nameblock, $rem) = extract_quotelike($_);
+      #($signals{$nameblock}, $rem) = extract_bracketed($rem);
+      $signals{$nameblock} = $_;
       $pins = $signals{$nameblock};
       @pins = split /\s*;\s*/, $pins;
+      # Right now we do not support busses.
+      $pos = 0;
       foreach $pin (@pins) {
+         $pin{$pin} = 1;
+         $pos{$pin} = $pos;
+         print "$pin, w=$pin{$pin}, $pos\n";
          $pin =~ s/[{}]//;
          next if $pin =~ /^\s*$/;
          $pin =~ s/(\S+)\s+InOut/wire $1/;
          $pin =~ s/(\S+)\s+In/reg $1/;
          $pin =~ s/(\S+)\s+Out/wire $1/;
          print SV "$pin;\n";
+         $pos = $pos + 1;
       }
       print SV "\n";
    }
    # Most statements follow the pattern keyword, optional arg, optional attrs.
    elsif (s/^SignalGroups\s+//) {
-      until(eof(STIL) || $_ =~ /;$/ && $_ !~ /$O/ || $_ =~ /$C$/) {
-         $_ = $_ . more("" . <STIL>);
+      # We need to grab an element. We go until we find a lone brace. Not ideal
+      # but simple.
+      $l = "";
+      until(eof(STIL) || $l =~ m/^\s*}\s*$/) {
+         $l = <STIL>;
+         $_ = $_ . more("" . $l);
       }
-      ($nameblock, $rem) = extract_quotelike($_);
-      $signalgroups{$nameblock} = extract_bracketed($rem);
+      s/^\s*{\s*//; s/\s*}\s*$//;
+      $signalgroups{$namedblock} = $_;
+      # We gather the SignalGroup set.
+      #($nameblock, $rem) = extract_quotelike($_);
+      #$signalgroups{$nameblock} = extract_bracketed($rem);
+
+      # Now we replace the braces with angle brackets, to make it easier to
+      # parse. We also replace the semicolons in brackets with something else.
+      s/\{/</g; s/\}/>;/g;
+      while(s/\<([^<>]*);([^<>]*)\>/<$1!$2>/) {}
+      print "$_\n";
+
+      # Now we split by semicolons to separate the commands.
+      @_ = split /\s*;\s*/, $_;
+
+      # We can now break the signal groups into group name, members and options.
+      foreach $el (@_) {
+          print ">> $el\n";
+          $el =~ s/^\s+//; $el =~ s/\s+$//; $el =~ s/\s*=\s*/=/;
+          $el =~ s/\s*\<(.*)\>\s*//;
+          $opt = $1;
+          $el =~ m/(.*)=(.*)/;
+          $name = $1; $members = $2;
+          @members = split /\s*\+\s*/, $members;
+          $signalgroup{$name} = [ @members ];
+          $opt{$name} = $opt;
+      }
    }
    # And at the top we need to look out for top elements.
    elsif (/^Pattern\s+(.*)\s*$O/) {
