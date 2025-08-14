@@ -224,9 +224,23 @@ while (<STIL>) {
             print "   ", join(":", @v), "\n";
          }
 
+         # Now we need to set the values.
+         
+
          # If we are at a V, we then need to put the call.
          if ($type eq "V") {
-            $pat = join(',', @v);
+            # Anytime we have a hash, we need to replace it with the next
+            # entry of the list it is associated with.
+            @drive = @v;
+            foreach $pin (keys %pos) {
+               if ($drive[$pos{$pin}] eq '#') {
+                  print SV "${indent}k_$pin = \$pop_front(list_$pin);\n";
+                  $drive[$pos{$pin}] = "k_$pin";
+               }
+            }
+
+            # And we assemble the drive line and print it.
+            $pat = join(',', @drive);
             $pat =~ s/([01XxZz])/s\1/g;
             $pat =~ s/([LHlh])/i\1/g;
             $pat =~ s/ /_U/g;
@@ -247,7 +261,7 @@ while (<STIL>) {
          @v = ();
          $callname = $1;
          $indent = " " x 3;
-         print SV "task call_$callname ();\n";
+         print SV "task call_$callname (input int L);\n";
          print SV "begin\n";
       }
    }
@@ -258,7 +272,7 @@ while (<STIL>) {
          @v = ();
          $callname = $1;
          $indent = " " x 3;
-         print SV "task macro_$callname ();\n";
+         print SV "task macro_$callname (input int L, input sig_t pat[]);\n";
          print SV "begin\n";
       }
    }
@@ -372,6 +386,10 @@ EOF
           if ($opt =~ m/(ScanIn|ScanOut)\s+([0-9]+)/) {
              $scan{$name} = $2;
              if ($1 eq "ScanIn") { $scanin{$name} = 1; }
+             # Right now we are assuming we only have one scan signal per
+             # scan group and it is a primitive signal.
+             $isscan{$members[0]} = $name;
+             $scansig{$name} = $members[0];
           }
           $opt{$name} = $opt;
 
@@ -384,6 +402,12 @@ EOF
                 print "$scan{$name}> ";
              }
              print "= ", join(':', @members), "\n";
+          }
+
+          # Anytime we find a scan, we need to declare some support lines for
+          # it.
+          if ($scan{$name}) {
+             print SV "sig_t list_${scansig{$name}}[]; int k_$scansig{$name};\n";
           }
       }
    }
