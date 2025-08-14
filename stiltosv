@@ -77,7 +77,16 @@ print SV <<EOF;
 module test;
 
 typedef enum {s0, s1, sX, sZ, sP, iL, iH, iX, iZ, _U} sig_t;
+sig_t drive[];
 
+function void setv(input sig_t pat[]);
+int i;
+begin
+   for (i = 0; i < \$right(pat); i = i + 1) begin
+      if (pat[i] != _U) drive[i] = pat[i];
+   end
+end
+endfunction
 EOF
 
 $O = "\{";
@@ -121,6 +130,56 @@ sub set {
    return ($p, @v);
 }
 
+###################
+# Subroutine: convert()
+#
+# Converts a STIL mixed vector to a STIL WFC vector.
+#
+sub convert {
+   local($vec) = @_;
+
+   # We use the ? as a marker to where the vector should go. So we remove
+   # any preexisting questionmarks (there should not be any).
+   $vec =~ s/\?//g;
+   while($vec =~ s/\\([hd])([0-9a-fA-F]+)/?/) {
+      # If we got a h or d, we then need to convert it to binary.
+      $base = $1; $val = $2;
+      # We need to calculate the width. For hex it is easy. For decimal
+      # it is complicated. We go with 32 just to put something in, but
+      # it is actually supposed to be the width of the bus.
+      if ($base eq "h") { $w = length($val) * 4 }
+      else { $w = 32; }
+
+      # Now we convert to decimal if it is hex.
+      if ($base eq "h") { $val = oct("0x" . $val); }
+
+      $nv = sprintf("%0${width}b", $val);
+      s/\?/$nv/;
+   }
+   # Now we get rid of \w and spaces.
+   $vec =~ s/\s//g;
+   $vec =~ s/\\w//g;
+
+   # Now we get rid of \w and spaces.
+   $vec =~ s/\s//g;
+   $vec =~ s/\\w//g;
+
+   return $vec;
+}
+
+###################
+# Subroutine: wfctosv()
+#
+# Converts a STIL WFC to a SV enum.
+#
+sub wfctosv {
+   local($v) = @_;
+   $v =~ s/([01XxZz])/s\1/g;
+   $v =~ s/([LHlh])/i\1/g;
+   $v =~ s/ /_U/g;
+   return $v;
+}
+ 
 ################################################################################
 # Main
 ################################################################################
@@ -138,22 +197,21 @@ while (<STIL>) {
    # If we see a close, we are done with a section. We then just pop it.
    # For some cases we also need to close the data in the file.
    if (/^$C/) {
+      # In loops we need to change the indentation and put an end.
       if ($stack[$#stack] eq "Loop" || $stack[$#stack] eq "Shift") {
-         # In loops we need to change the indentation and put an end.
          $indent =~ s/   //;
          print SV "${indent}end\n";
+
+      # For procedure and macro definitions, we close the task.
       } elsif ($stack[$#stack] eq "Call" || $stack[$#stack] eq "Macro") {
-         # For calls we need to close them.
          $indent =~ s/   //;
          print SV "${indent}end\n";
          print SV "${indent}endtask\n\n";
-         $indent = "";
+      # Same for the patterns, when we finish one, we end the related task.
       } elsif ($stack[$#stack] eq "Pattern") {
-         # For patterns we need to close the 
          $indent =~ s/   //;
          print SV "${indent}end\n";
          print SV "${indent}endtask\n\n";
-         $indent = "";
       }
       pop @stack;
    }
@@ -162,18 +220,87 @@ while (<STIL>) {
    elsif ($stack[$#stack] eq "Pattern" || $stack[$#stack] eq "Call"
          || $stack[$#stack] eq "Macro" || $stack[$#stack] eq "Shift"
          || $stack[$#stack] eq "Loop") {
+
+      # If we see a shift or a loop, we convert them into a for loop. They are
+      # quite similar, the main difference is shift takes no argument, it is
+      # set to the size of the scan pattern.
       if (/^Shift\s*/) {
          push @stack, "Shift";
+         # In reality we are supposed to count how many times the # is used
+         # outside the shift loop and deduct those. That is a bit complicated
+         # so we will leave that for later.
          print SV "${indent}for(i = 0; i < L; i = i + 1) begin\n";
          $indent = $indent . (" " x 3);
          next;
+      # Loop is quite simple, the number of times is a simple constant,
       } elsif (/^Loop\s*([0-9]+)/) {
          push @stack, "Loop";
          print SV "${indent}for(i = 0; i < $1; i = i + 1) begin\n";
          $indent = $indent . (" " x 3);
          next;
+
+      # Macros and Calls look almost the same. The difference isinside the task.
+      } elsif (s/^(Call|Macro)\s+([^\s;]+)//) {
+         # For procedures and macros we make the call and set any scan
+         # arguments that might be there.
+         $type = $1; $func = $2;
+         if ($opt_d) { print "$type :: $func\n"; }
+
+         # If the line has an open brace, we need to get the arguments. If
+         # not we do not have any.
+         if (/$O/) {
+            do {
+               ($args, $rem) = extract_bracketed($_);
+               if ($rem !~ m/^\s*$/) { $_ = $_ . more("" . <STIL>); }
+            } until(eof(STIL) || $rem eq "");
+
+            # And we do a bit of processing.
+            $args =~ s/[$O$C]//g;
+            $args =~ s/^\s+//;
+            $args =~ s/\s+$//;
+
+            # Now we split up the arguments line into the individual scan items.
+            $args =~ s/\s*;\s*/;/;
+            @_ = split /\s*;\s*/, $args;
+         } else {
+            @_ = ();
+         }
+
+         # And we go down each argument looking for an assign.
+         $size = 0;
+         foreach $arg (@_) {
+            s/^\s+//; s/\s+$//;
+            ($name, $pat) = split /\s*=\s*/, $arg;
+            if ($opt_d) { print "   $name = $pat\n"; }
+
+            # We now need to expand the data into WFC format.
+            $pat = convert($pat);
+
+            # We need to add commas.
+            $pat =~ s/(.)/$1,/g;
+            $pat =~ s/,$//;
+
+            # And we convert it to the enums
+            $pat = wfctosv($pat);
+
+            # And we put the pattern in the correct list.
+            print SV $indent, "list_", $scansig{$name},
+               " = '{$pat, default: _U};\n";
+
+            # We need to set the scan size. They should all be the same,
+            # so we pick one.
+            if ($size == 0) { $size = $scan{$name}; }
+         }
+
+         # And we can call the correct task. As an argument we send the
+         # size of the related scan. If there is no scan, we set it to zero.
+         if ($type eq "Call") {
+            print SV $indent, "call_$func(", $size, ");\n";
+         } else {
+            print SV $indent, "macro_$func(", $size, ");\n";
+         }
+
       } elsif (s/^([C|V])\s*//) {
-         print "$. :: $_<\n";
          $type = $1;
          # We got a C or V. We need to parse it. First we need to get the whole
          # pattern. This one does not have a name label.
@@ -189,63 +316,45 @@ while (<STIL>) {
 
          if ($opt_d) { print "pat ${opt_i}[$.]\n"; }
 
+         # We begin initializing the values list to be all unchanged.
+         @v = ("_U") x (keys(%pos) + 0);
+
          foreach $pat (@pats) {
             # Now we go through each set and extract the data.
-            $pat =~ m/(.*)\s*=\s*(.*)/;
+            $pat =~ s/\s*=\s*/=/;
+            $pat =~ m/(.*)=(.*)/;
             $bus = $1; $set = $2;
+
             # We got a pattern, so we first expand the WFC chars.
-            $set =~ s/\?//g;
-            while($set =~ s/\\([hd])([0-9a-fA-F]+)/?/) {
-               # If we got a h or d, we then need to convert it to binary.
-               $base = $1; $val = $2;
-               # We need to calculate the width. For hex it is easy. For decimal
-               # it is complicated. We go with 32 just to put something in, but
-               # it is actually supposed to be the width of the bus.
-               if ($base eq "h") { $w = length($val) * 4 }
-               else { $w = 32; }
+            $set = convert($set);
 
-               # Now we convert to decimal if it is hex.
-               if ($base eq "h") { $val = oct("0x" . $val); }
-
-               $nv = sprintf("%0${width}b", $val);
-               s/\?/$nv/;
-            }
-            # Now we get rid of \w and spaces.
-            $set =~ s/\s//g;
-            $set =~ s/\\w//g;
+            # And we flatten the bus and set apply the WFC chars vector to the
+            # signals. It returns the position where if finished, which we
+            # discard, and the signal values as a list.
+            ($p, @v) = set($bus, $set, @v);
 
             # And we print the bus.
             if ($opt_d) {
                print "   $type :: $bus = $set\n";
             }
-
-            # And we can now set the bits.
-            ($p, @v) = set($bus, $set, @v);
-            print "   ", join(":", @v), "\n";
          }
+
+         if ($opt_d) {print "   ", join(":", @v), "\n"; }
 
          # Now we need to set the values.
-         
+         foreach $pin (keys %pos) {
+            if ($v[$pos{$pin}] eq '#') {
+               print SV "${indent}k_$pin = \$pop_front(list_$pin);\n";
+               $v[$pos{$pin}] = "k_$pin";
+            }
+         }
+
+         # And we assemble the drive line and print it.
+         $pat = wfctosv(join(',', @v));
+         print SV qq<${indent}setv('{$pat});\n>;
 
          # If we are at a V, we then need to put the call.
-         if ($type eq "V") {
-            # Anytime we have a hash, we need to replace it with the next
-            # entry of the list it is associated with.
-            @drive = @v;
-            foreach $pin (keys %pos) {
-               if ($drive[$pos{$pin}] eq '#') {
-                  print SV "${indent}k_$pin = \$pop_front(list_$pin);\n";
-                  $drive[$pos{$pin}] = "k_$pin";
-               }
-            }
-
-            # And we assemble the drive line and print it.
-            $pat = join(',', @drive);
-            $pat =~ s/([01XxZz])/s\1/g;
-            $pat =~ s/([LHlh])/i\1/g;
-            $pat =~ s/ /_U/g;
-            print SV qq<${indent}wave('{$pat});\n>;
-         }
+         if ($type eq "V") { print SV "${indent}wave();\n"; }
       } elsif (/^call\s+([\S]+)/) {
          print SV "proc_$1();\n";
       } elsif (/^Shift/) {
@@ -255,25 +364,20 @@ while (<STIL>) {
 
    # In the Procedures, we need to find the different procedures to declare
    # them. We do the same for Macros
-   elsif ($stack[$#stack] eq "Procedures") {
-      if (/^(\S+)\s*$O/) {
-         push @stack, "Call";
-         @v = ();
+   elsif ($stack[$#stack] eq "Procedures" || $stack[$#stack] eq "MacroDefs") {
+      if (s/^(\S+)\s*//) {
+         if ($stack[$#stack] eq "Procedures") { push @stack, "Call";}
+         else { push @stack, "Macro"; }
          $callname = $1;
          $indent = " " x 3;
-         print SV "task call_$callname (input int L);\n";
+         if ($stack[$#stack] eq "Call") {
+            print SV "task call_$callname (input int L);\n";
+         } else {print SV "task macro_$callname (input int L);\n";}
          print SV "begin\n";
-      }
-   }
-
-   elsif ($stack[$#stack] eq "Macros") {
-      if (/^(\S+)\s*$O/) {
-         push @stack, "Macro";
-         @v = ();
-         $callname = $1;
-         $indent = " " x 3;
-         print SV "task macro_$callname (input int L, input sig_t pat[]);\n";
-         print SV "begin\n";
+         # We only blank out the definitions for calls.
+         if ($stack[$#stack] eq "Call") {
+            print SV "${indent}drive = '{default:sX};\n";
+         }
       }
    }
 
@@ -407,19 +511,19 @@ EOF
           # Anytime we find a scan, we need to declare some support lines for
           # it.
           if ($scan{$name}) {
-             print SV "sig_t list_${scansig{$name}}[]; int k_$scansig{$name};\n";
+            print SV "sig_t list_${scansig{$name}}[]; int k_$scansig{$name};\n";
           }
       }
    }
    # If we see a pattern, we create it. At the start of every pattern we need
    # to reset the V bus.
    elsif (/^Pattern\s+(.*)\s*$O/) {
-      @v = ();
       $patname = $1; 
       push @stack, "Pattern";
       print SV "task pattern_$1();\n";
       print SV "begin\n";
       $indent = " " x 3;
+      print SV "${indent}drive = '{default:sX};\n";
       next;
    } elsif (/^Procedures/) {
       push @stack, "Procedures";
