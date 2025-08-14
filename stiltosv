@@ -78,18 +78,6 @@ module test;
 
 typedef enum {s0, s1, sX, sZ, sP, iL, iH, iX, iZ, _U} sig_t;
 
-// Add tasks for sigs...
-// task doX()...
-
-task wave(input sig_t pat[8]);
-begin
-   fork
-   // Add code
-   // if (pat[x] != _U) doX(pat[x]);
-   join
-end
-endtask
-
 EOF
 
 $O = "\{";
@@ -102,20 +90,29 @@ sub more {
    return $l;
 }
 
+##################
+# Subroutine: set()
+#
+# This subroutine will recursively go down the bus and signal declarations
+# until the base pins and set the values to an array of values.
+#
 sub set {
    local($bus, $set, @v) = @_;
    local($p) = 0;
    local($element, $incp);
 
-   # If bus is a simple signal, we then just set the value.
+
+   # If bus is a simple signal, we then just set the value. If it has a
+   # position, we know it is a signal.
    if ($pos{$bus} ne "") {
       # Right now we do not support multi-bit signals. So we set the current
       # position to this bit plus 1.
       $v[$pos{$bus}] = substr($set, 0, 1);
       $p = 1;
+
    # If bus is a signal group, we need to break it up into the bits.
    } else {
-      for $element ($signalgroup{$bus}) {
+      for $element (@{$signalgroup{$bus}}) {
          ($incp, @v) = set($element, substr($set, $p), @v);
          $p = $p + $incp;
       }
@@ -124,6 +121,9 @@ sub set {
    return ($p, @v);
 }
 
+################################################################################
+# Main
+################################################################################
 $storeline = "";
 $lvl = 0;
 @v = ();
@@ -138,11 +138,11 @@ while (<STIL>) {
    # If we see a close, we are done with a section. We then just pop it.
    # For some cases we also need to close the data in the file.
    if (/^$C/) {
-      if ($stack[$#stack] eq "Loop") {
+      if ($stack[$#stack] eq "Loop" || $stack[$#stack] eq "Shift") {
          # In loops we need to change the indentation and put an end.
          $indent =~ s/   //;
          print SV "${indent}end\n";
-      } elsif ($stack[$#stack] eq "Call") {
+      } elsif ($stack[$#stack] eq "Call" || $stack[$#stack] eq "Macro") {
          # For calls we need to close them.
          $indent =~ s/   //;
          print SV "${indent}end\n";
@@ -159,14 +159,38 @@ while (<STIL>) {
    }
 
    # If we are in a call or pattern, we need to process the vectors.
-   elsif ($stack[$#stack] eq "Pattern" || $stack[$#stack] eq "Call") {
-      if (/^([C|V])/) {
-         # We got a C or V. We need to parse it.
-         print $_;
+   elsif ($stack[$#stack] eq "Pattern" || $stack[$#stack] eq "Call"
+         || $stack[$#stack] eq "Macro" || $stack[$#stack] eq "Shift"
+         || $stack[$#stack] eq "Loop") {
+      if (/^Shift\s*/) {
+         push @stack, "Shift";
+         print SV "${indent}for(i = 0; i < L; i = i + 1) begin\n";
+         $indent = $indent . (" " x 3);
+         next;
+      } elsif (/^Loop\s*([0-9]+)/) {
+         push @stack, "Loop";
+         print SV "${indent}for(i = 0; i < $1; i = i + 1) begin\n";
+         $indent = $indent . (" " x 3);
+         next;
+      } elsif (s/^([C|V])\s*//) {
+         print "$. :: $_<\n";
          $type = $1;
-         @pats = split /\s+;\s+/, $_;
-         exit;
+         # We got a C or V. We need to parse it. First we need to get the whole
+         # pattern. This one does not have a name label.
+         do {
+            ($pat, $rem) = extract_bracketed($_);
+            if ($rem !~ m/^\s*$/) { $_ = $_ . more("" . <STIL>); }
+         } until(eof(STIL) || $rem eq "");
+
+         # Now we take the line and grab the patterns.
+         s/^$O\s*//;
+         s/\s*$C$//;
+         @pats = split /\s*;\s*/;
+
+         if ($opt_d) { print "pat ${opt_i}[$.]\n"; }
+
          foreach $pat (@pats) {
+            # Now we go through each set and extract the data.
             $pat =~ m/(.*)\s*=\s*(.*)/;
             $bus = $1; $set = $2;
             # We got a pattern, so we first expand the WFC chars.
@@ -190,9 +214,16 @@ while (<STIL>) {
             $set =~ s/\s//g;
             $set =~ s/\\w//g;
 
+            # And we print the bus.
+            if ($opt_d) {
+               print "   $type :: $bus = $set\n";
+            }
+
             # And we can now set the bits.
             ($p, @v) = set($bus, $set, @v);
+            print "   ", join(":", @v), "\n";
          }
+
          # If we are at a V, we then need to put the call.
          if ($type eq "V") {
             $pat = join(',', @v);
@@ -209,12 +240,25 @@ while (<STIL>) {
    }
 
    # In the Procedures, we need to find the different procedures to declare
-   # them.
+   # them. We do the same for Macros
    elsif ($stack[$#stack] eq "Procedures") {
       if (/^(\S+)\s*$O/) {
          push @stack, "Call";
+         @v = ();
          $callname = $1;
+         $indent = " " x 3;
          print SV "task call_$callname ();\n";
+         print SV "begin\n";
+      }
+   }
+
+   elsif ($stack[$#stack] eq "Macros") {
+      if (/^(\S+)\s*$O/) {
+         push @stack, "Macro";
+         @v = ();
+         $callname = $1;
+         $indent = " " x 3;
+         print SV "task macro_$callname ();\n";
          print SV "begin\n";
       }
    }
@@ -235,7 +279,7 @@ while (<STIL>) {
       @pins = split /\s*;\s*/, $pins;
 
       # Right now we do not support busses.
-      $pos = 0;
+      $pos = 0; @pinnames = ();
       foreach $decl (@pins) {
          # We first parse the declaration to extract the elements.
          $decl =~ m/([^\s\[\]]+)(\[.*\])?\s+(.*)/;
@@ -245,7 +289,8 @@ while (<STIL>) {
          $busdecl =~ s/\.\./:/;
          $busdecl{$name} = $busdecl;
          # The position is important as it guides the patterns.
-         $pos{$pin} = $pos;
+         $pos{$name} = $pos;
+         push @pinnames, $name;
 
          # We print the debug.
          if ($opt_d) {
@@ -267,6 +312,25 @@ while (<STIL>) {
          $pos = $pos + 1;
       }
       print SV "\n";
+
+      # Once we are done declaring the signals, we can begin the wave task.
+      print SV <<EOF;
+// Add tasks for sigs...
+// task doX()...
+
+task wave(input sig_t pat[]);
+begin
+   fork
+EOF
+      for $sig (0..($pos-1)) {
+         print SV "      if (pat[$sig] != _U) do_$pinnames[$sig]();\n";
+      }
+print SV <<EOF
+   join
+end
+endtask
+
+EOF
    }
    # Most statements follow the pattern keyword, optional arg, optional attrs.
    elsif (s/^SignalGroups\s+//) {
@@ -323,9 +387,10 @@ while (<STIL>) {
           }
       }
    }
-   # And at the top we need to look out for top elements.
+   # If we see a pattern, we create it. At the start of every pattern we need
+   # to reset the V bus.
    elsif (/^Pattern\s+(.*)\s*$O/) {
-      # For patterns we right now only support one.
+      @v = ();
       $patname = $1; 
       push @stack, "Pattern";
       print SV "task pattern_$1();\n";
@@ -334,11 +399,6 @@ while (<STIL>) {
       next;
    } elsif (/^Procedures/) {
       push @stack, "Procedures";
-      next;
-   } elsif (/^Loop\s*([0-9]+)/) {
-      push @stack, "Loop";
-      print SV "${indent}for(i = 0; i < $1; i = i + 1) begin\n";
-      $indent = " " x 6;
       next;
    }
 }
