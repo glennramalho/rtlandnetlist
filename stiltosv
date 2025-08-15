@@ -215,9 +215,10 @@ sub begin_sv {
    print SV "\n";
 
    # Now we need the standard definitions,
+   $pincount = @pinnames + 0;
    print SV <<EOF;
 typedef enum {s0, s1, sX, sZ, sP, iL, iH, iX, iZ, _U} sig_t;
-sig_t drive[];
+sig_t drive[$pincount];
 
 function automatic void setv(input sig_t pat[]);
 int i;
@@ -266,7 +267,7 @@ endfunction
 
 // Write the tasks for the sigs.
 // task doX()...
-`include "${modulename}_tasks.vh"
+`include "${modulename}_tasks.svh"
 
 task wave();
 begin
