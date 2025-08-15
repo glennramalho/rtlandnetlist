@@ -75,7 +75,16 @@ if ($opt_o =~ m/\.gz$/) {
 
 $O = "\{";
 $C = "\}";
+$modulename = $opt_o;
+$modulename =~ s/\..*//;
+if ($modulename eq "") { $modulename = "test"; }
 
+##################
+# Subroutine: set()
+#
+# This subroutine will recursively go down the bus and signal declarations
+# until the base pins and set the values to an array of values.
+#
 sub more {
    local($l) = @_;
    $l =~ s/^\s*//;
@@ -158,8 +167,10 @@ sub convert {
 #
 sub wfctosv {
    local($v) = @_;
-   $v =~ s/([01XxZz])/s\1/g;
-   $v =~ s/([LHlh])/i\1/g;
+   $v = uc($v);
+   $v =~ y/DU/01/;
+   $v =~ s/([01Z])/s\1/g;
+   $v =~ s/([LHX])/i\1/g;
    $v =~ s/ /_U/g;
    return $v;
 }
@@ -170,7 +181,7 @@ sub wfctosv {
 # Generates the header for the SV file.
 #
 sub begin_sv {
-   print SV "module test(\n";
+   print SV "module $modulename(\n";
 
    # We begin with the module header.
    foreach $pos (0..$#pinnames) {
@@ -194,7 +205,7 @@ sub begin_sv {
    # The inouts need a drive assign.
    foreach $name (@pinnames) {
       if ($dir{$name} eq "InOut") {
-         print SV "reg drivelvl_", $name, ";\n";
+         print SV "reg $busdecl{$name} drivelvl_", $name, ";\n";
       }
    }
    foreach $name (@pinnames) {
@@ -209,24 +220,46 @@ sub begin_sv {
 typedef enum {s0, s1, sX, sZ, sP, iL, iH, iX, iZ, _U} sig_t;
 sig_t drive[];
 
-function void setv(input sig_t pat[]);
+function automatic void setv(input sig_t pat[]);
 int i;
 begin
-   for (i = 0; i < \$right(pat); i = i + 1) begin
+   for (i = 0; i < pat.size(); i = i + 1) begin
       if (pat[i] != _U) drive[i] = pat[i];
    end
 end
 endfunction
 
-// Add tasks for sigs...
-// task doX()...
+function logic drivesig(input sig_t d);
+begin
+   if (d == s0) return 1'b0;
+   else if (d == s1) return 1'b1;
+   else if (d == sX) return 1'bx;
+   else if (d == sZ) return 1'bz;
+   else $display("*E,ERROR: driving illegal value %s @%0t", d.name(), $time());
+end
+endfunction
 
-task wave(input sig_t pat[]);
+function logic issig(input sig_t d, input logic val);
+begin
+   if (d == iL) return val === 1'b0;
+   else if (d == iH) return val === 1'b1;
+   else if (d == iX) return val === 1'bx;
+   else if (d == iZ) return val === 1'bz;
+   else $display("*E,ERROR: checking to illegal value %s @%0t", d.name(),
+      $time());
+end
+endfunction
+
+// Write the tasks for the sigs.
+// task doX()...
+`include "${modulename}_tasks.vh"
+
+task wave();
 begin
    fork
 EOF
       for $sig (0..($pos-1)) {
-         print SV "      if (pat[$sig] != _U) do_$pinnames[$sig]();\n";
+         print SV "      if (drive[$sig] != _U) do_$pinnames[$sig]();\n";
       }
 print SV <<EOF
    join
@@ -550,8 +583,13 @@ while (<STIL>) {
    # to reset the V bus.
    elsif (/^Pattern\s+(.*)\s*$O/) {
       $patname = $1; 
+      $patname =~ s/^\s+//;
+      $patname =~ s/\s+$//;
+      $patname =~ s/[\’\`\"\']//g;
+      $patname =~ s/\s/_/g;
       push @stack, "Pattern";
-      print SV "task pattern_$1();\n";
+      print SV "task pattern_$patname();\n";
+      print SV "int i;\n";
       print SV "begin\n";
       $indent = " " x 3;
       print SV "${indent}drive = '{default:sX};\n";
