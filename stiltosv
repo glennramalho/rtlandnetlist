@@ -168,7 +168,6 @@ sub convert {
 sub wfctosv {
    local($v) = @_;
    $v = uc($v);
-   $v =~ y/DU/01/;
    $v =~ s/([01Z])/s\1/g;
    $v =~ s/([LHX])/i\1/g;
    $v =~ s/ /_U/g;
@@ -229,24 +228,39 @@ begin
 end
 endfunction
 
-function logic drivesig(input sig_t d);
+function automatic logic drivesig(input sig_t d);
 begin
    if (d == s0) return 1'b0;
    else if (d == s1) return 1'b1;
    else if (d == sX) return 1'bx;
    else if (d == sZ) return 1'bz;
-   else $display("*E,ERROR: driving illegal value %s @%0t", d.name(), $time());
+   else \$display("*E,ERROR: driving illegal value %s @%0t", d.name(),\$time());
 end
 endfunction
 
-function logic issig(input sig_t d, input logic val);
+function automatic logic issig(input sig_t d, input logic val);
 begin
    if (d == iL) return val === 1'b0;
    else if (d == iH) return val === 1'b1;
-   else if (d == iX) return val === 1'bx;
+   else if (d == iX) return 1'b1;
    else if (d == iZ) return val === 1'bz;
-   else $display("*E,ERROR: checking to illegal value %s @%0t", d.name(),
-      $time());
+   else \$display("*E,ERROR: checking to illegal value %s @%0t", d.name(),
+      \$time());
+end
+endfunction
+
+function automatic logic driveorcheck(input sig_t d, input drv, ref logic val);
+begin
+   if (d == s0) drv = 1'b0;
+   else if (d == s1) drv = 1'b1;
+   else if (d == sX) drv = 1'bx;
+   else if (d == sZ) drv = 1'bz;
+   else if (d == iL) return val === 1'b0;
+   else if (d == iH) return val === 1'b1;
+   else if (d == iX) return 1'b1;
+   else if (d == iZ) return val === 1'bz;
+   else \$display("*E,ERROR: drive or check value %s @%0t", d.name(),
+      \$time());
 end
 endfunction
 
@@ -259,7 +273,8 @@ begin
    fork
 EOF
       for $sig (0..($pos-1)) {
-         print SV "      if (drive[$sig] != _U) do_$pinnames[$sig]();\n";
+         print
+           SV "      if (drive[$sig] != _U) do_$pinnames[$sig](drive[$sig]);\n";
       }
 print SV <<EOF
    join
