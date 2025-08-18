@@ -374,7 +374,7 @@ while (<STIL>) {
 
    # If we see a close, we are done with a section. We then just pop it.
    # For some cases we also need to close the data in the file.
-   if (/^$C/) {
+   if (s/^$C\s*//) {
       # In loops we need to change the indentation and put an end.
       if ($stack[$#stack] eq "Loop" || $stack[$#stack] eq "Shift") {
          $indent =~ s/   //;
@@ -392,6 +392,7 @@ while (<STIL>) {
          print SV "${indent}endtask\n\n";
       }
       pop @stack;
+      redo;
    }
 
    # If we are in a call or pattern, we need to process the vectors.
@@ -439,7 +440,8 @@ while (<STIL>) {
             @_ = split /\s*;\s*/, $args;
          } else {
             @_ = ();
-            $rem = "";
+            s/^\s*;//;
+            $rem = $_;
          }
 
          # And we go down each argument looking for an assign.
@@ -483,6 +485,7 @@ while (<STIL>) {
          }
 
          # And we prepare for the rest.
+         print "LINE:$.: $rem\n" if $opt_d;
          $_ = $rem; redo;
 
       } elsif (s/^([C|V])\s*//) {
