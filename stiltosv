@@ -168,7 +168,7 @@ sub convert {
 sub wfctosv {
    local($v) = @_;
    $v = uc($v);
-   $v =~ s/([01Z])/s\1/g;
+   $v =~ s/([01ZP])/s\1/g;
    $v =~ s/([LHX])/i\1/g;
    $v =~ s/ /_U/g;
    return $v;
@@ -452,7 +452,7 @@ while (<STIL>) {
             # is a scan element. We need to set it to a value from the list.
             if ($set =~ /#/ && $scansig{$bus} ne "") {
                print SV "${indent}drive[$pos{$scansig{$bus}}] = ",
-                  "\$pop_front(list_$bus);\n";
+                  "list_$bus.pop_front();\n";
 
             # If it is not a bus, we split and set the bits accordingly.
             } else {
@@ -503,6 +503,7 @@ while (<STIL>) {
          if ($stack[$#stack] eq "Call") {
             print SV "task call_$callname (input int L);\n";
          } else {print SV "task macro_$callname (input int L);\n";}
+         print SV "int i;\n";
          print SV "begin\n";
 
          # We only blank out the definitions for calls.
@@ -569,16 +570,18 @@ while (<STIL>) {
       # We gather the SignalGroup set.
       $signalgroups{$namedblock} = $line;
 
-      # We also replace the semicolons in brackets with something else.
-      while(s/\<([^<>]*);([^<>]*)\>/<$1!$2>/) {}
+      # We make some changes to make it easier to parse. We replace semiconons
+      # in brackets to be exclamations and add semiconons after the brackets.
+      while($line =~ s/$O([^$O$C]*);([^$O$C]*)$C/$O$1!$2$C/) {}
+      $line =~ s/$C/$C;/g;
 
       # Now we split by semicolons to separate the commands.
-      @_ = split /\s*;\s*/, $_;
+      @_ = split /\s*;\s*/, $line;
 
       # We can now break the signal groups into group name, members and options.
       foreach $el (@_) {
           # We extract the options.
-          $el =~ s/\s*\<(.*)\>\s*//;
+          $el =~ s/\s*$O(.*)$C\s*//;
           $opt = $1;
           # We need to extract the group name and the assignment.
           $el =~ m/(\S+)\s*=(.+)/;
@@ -613,7 +616,7 @@ while (<STIL>) {
           # Anytime we find a scan, we need to declare some support lines for
           # it.
           if ($scan{$name}) {
-            print SV "sig_t list_$name\[\]; int k_$name;\n";
+            print SV "sig_t list_$name\[\$\];\n";
           }
       }
 
