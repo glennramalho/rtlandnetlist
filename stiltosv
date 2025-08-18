@@ -397,16 +397,22 @@ while (<STIL>) {
             # We now need to expand the data into WFC format.
             $pat = convert($pat);
 
-            # We need to add commas.
+            # If the pattern is shorter than the scan, we fill it with
+            # unchange labels.
+            if (length($pat) < $scan{$name}) {
+               $pat = $pat . ("U" x ($scan{$name} - length($pat)));
+            }
+
+            # We need to add commas and the underscore of the unchaged.
             $pat =~ s/(.)/$1,/g;
+            $pat =~ s/U/_U/g;
             $pat =~ s/,$//;
 
             # And we convert it to the enums
             $pat = wfctosv($pat);
 
             # And we put the pattern in the correct list.
-            print SV $indent, "list_", $scansig{$name},
-               " = '{$pat, default: _U};\n";
+            print SV $indent, "list_", $name, " = '{$pat};\n";
 
             # We need to set the scan size. They should all be the same,
             # so we pick one.
