@@ -86,6 +86,7 @@ if ($modulename eq "") { $modulename = "test"; }
 #
 sub more {
    local($l) = @_;
+   $l =~ s#//.*##;
    $l =~ s/^\s*//;
    $l =~ s/\s*$//;
    return $l;
@@ -696,6 +697,9 @@ while (<STIL>) {
       $patname =~ s/\s+$//;
       $patname =~ s/[\’\`\"\']//g;
       $patname =~ s/\s/_/g;
+      if ($patname eq "") {
+         warn "${progname}: ${opt_o}[$.]: pattern has no name.\n";
+      }
       print "Pattern :: $patname\n" if $opt_d;
       push @stack, "Pattern";
       print SV "task pattern_$patname();\n";
@@ -712,6 +716,9 @@ while (<STIL>) {
       $burstname =~ s/\s+$//;
       $burstname =~ s/[\’\`\"\']//g;
       $burstname =~ s/\s/_/g;
+      if ($burstname eq "") {
+         warn "${progname}: ${opt_o}[$.]: pattern burst has no name.\n";
+      }
       push @stack, "PatternBurst";
       # All we do is record it as we need the PatList.
       next;
@@ -769,7 +776,6 @@ while (<STIL>) {
 
 # Now we need to dump the pattern bursts.
 foreach $burstname (keys %patburst) {
-   print $burstname, "<<\n";
    $pats = $patburst{$burstname};
    @pats = split /\s*;\s*/, $pats;
 
