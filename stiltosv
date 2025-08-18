@@ -146,13 +146,10 @@ sub convert {
       # Now we convert to decimal if it is hex.
       if ($base eq "h") { $val = oct("0x" . $val); }
 
-      $nv = sprintf("%0${width}b", $val);
-      s/\?/$nv/;
-   }
-   # Now we get rid of \w and spaces.
-   $vec =~ s/\s//g;
-   $vec =~ s/\\w//g;
+      $nv = sprintf("%0${w}b", $val);
 
+      $vec =~ s/\?/$nv/;
+   }
    # Now we get rid of \w and spaces.
    $vec =~ s/\s//g;
    $vec =~ s/\\w//g;
@@ -375,7 +372,7 @@ while (<STIL>) {
          # If the line has an open brace, we need to get the arguments. If
          # not we do not have any.
          if (/$O/) {
-            ($args, $rem) = gettillbracket($_);
+            ($args, $rem) = gettillbracket(\*STIL, $_);
 
             # And we do a bit of processing.
             $args =~ s/[$O$C]//g;
@@ -385,9 +382,6 @@ while (<STIL>) {
             # Now we split up the arguments line into the individual scan items.
             $args =~ s/\s*;\s*/;/;
             @_ = split /\s*;\s*/, $args;
-
-            # And we return.
-            $_ = $rem; redo;
          } else {
             @_ = ();
          }
@@ -395,7 +389,7 @@ while (<STIL>) {
          # And we go down each argument looking for an assign.
          $size = 0;
          foreach $arg (@_) {
-            s/^\s+//; s/\s+$//;
+            $arg =~ s/^\s+//; $arg =~ s/\s+$//;
             ($name, $pat) = split /\s*=\s*/, $arg;
             if ($opt_d) { print "   $name = $pat\n"; }
 
