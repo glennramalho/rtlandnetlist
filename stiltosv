@@ -130,29 +130,84 @@ sub set {
 sub convert {
    local($vec) = @_;
 
+   # We get rid of quotes.
    $vec =~ s/[\’\`\"\']//g;
-   # We use the ? as a marker to where the vector should go. So we remove
-   # any preexisting questionmarks (there should not be any).
-   $vec =~ s/\?//g;
-   while($vec =~ s/\\([hd])([0-9a-fA-F]+)/?/) {
-      # If we got a h or d, we then need to convert it to binary.
-      $base = $1; $val = $2;
-      # We need to calculate the width. For hex it is easy. For decimal
-      # it is complicated. We go with 32 just to put something in, but
-      # it is actually supposed to be the width of the bus.
-      if ($base eq "h") { $w = length($val) * 4 }
-      else { $w = 32; }
 
-      # Now we convert to decimal if it is hex.
-      if ($base eq "h") { $val = oct("0x" . $val); }
+   # The vector can have a series of \x markers that indicate the format. We
+   # can use them for a split.
+   @list = split /\\/, $vec;
 
-      $nv = sprintf("%0${w}b", $val);
+   # Now we peocess each section with its type.
+   for ($n = 0; $n < @list; $n = $n + 1) {
+      $segment = $list[$n];
 
-      $vec =~ s/\?/$nv/;
+      # If it begins with an h, we have a hex field.
+      if ($segment =~ s/^h(\S*)\s//) {
+         # If we have a leading field, it is the chars to use.
+         $chars = $1;
+         if ($chars ne "") {
+            $lowchar = substr($chars, 0, 1);
+            $highchar = substr($chars, 1, 1);
+         }
+
+         # We get rid of any remaining spaces.
+         $segment =~ s/\s+//;
+
+         # The width is simply the number of chars by 4.
+         $w = length($segment) * 4;
+
+         # We convert it to a binary.
+         $nv = sprintf("%0${w}b", oct("0x" . $segment));
+
+         # And we might need to change the characters
+         $nv =~ s/0/$lowchar/g if $lowchar;
+         $nv =~ s/1/$highchar/g if $highchar;
+
+         # And replace the original.
+         $list[$n] = $nv;
+
+      # For decimal we do the same thing.
+      } elsif ($segment =~ s/^d(\S*)\s//) {
+         # If we have a leading field, it is the chars to use.
+         $chars = $1;
+         if ($chars ne "") {
+            $lowchar = substr($chars, 0, 1);
+            $highchar = substr($chars, 1, 1);
+         } else {
+            $lowchar = "";
+            $highchar = "";
+         }
+
+         # We get rid of any remaining spaces.
+         $segment =~ s/\s+//;
+
+         # The width for decimal is harder to come up. For now we just
+         # put 32 until we need it.
+         $w = 32;
+
+         # We convert it to a binary.
+         $nv = sprintf("%0${w}b", $segment + 0);
+
+         # And we might need to change the characters
+         $nv =~ s/0/$lowchar/g if $lowchar;
+         $nv =~ s/1/$highchar/g if $highchar;
+
+         # And replace the original.
+         $list[$n] = $nv;
+
+      # For the \w all we do is dump the w.
+      } elsif ($segment =~ s/^w\s*//) {
+         $list[$n] = $segment;
+      # And we give a warning if we do not recognize it.
+      } elsif ($segment =~ /[^01PLHZX]/) {
+         warn
+         "${progname}: ${opt_i}[$.]: skipped unrecognized WFC key \\$segment\n";
+      }
    }
-   # Now we get rid of \w and spaces.
+
+   # Now we build the list again
+   $vec = join "", @list;
    $vec =~ s/\s//g;
-   $vec =~ s/\\w//g;
 
    return $vec;
 }
@@ -490,6 +545,8 @@ while (<STIL>) {
          print SV "proc_$1();\n";
       } elsif (/^Shift/) {
          push @stack, "Shift";
+      } else {
+         warn "${progname}: skipped ${opt_o}[$.] command $1\n" if /^(\S+)/;
       }
    }
 
@@ -652,7 +709,7 @@ while (<STIL>) {
    } else {
       # Ignored commands are printed so that we can keep track of what was
       # skipped.
-      warn "${progname}: skipped ${opt_o}[$.] command $1\n" if /^(\s+)/;
+      warn "${progname}: skipped ${opt_o}[$.] command $1\n" if /^(\S+)/;
    }
 }
 
