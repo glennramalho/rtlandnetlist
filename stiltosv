@@ -149,6 +149,9 @@ sub convert {
          if ($chars ne "") {
             $lowchar = substr($chars, 0, 1);
             $highchar = substr($chars, 1, 1);
+         } else {
+            $lowchar = "";
+            $highchar = "";
          }
 
          # We get rid of any remaining spaces.
