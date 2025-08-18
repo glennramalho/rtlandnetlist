@@ -384,6 +384,7 @@ while (<STIL>) {
             @_ = split /\s*;\s*/, $args;
          } else {
             @_ = ();
+            $rem = "";
          }
 
          # And we go down each argument looking for an assign.
@@ -419,6 +420,9 @@ while (<STIL>) {
          } else {
             print SV $indent, "macro_$func(", $size, ");\n";
          }
+
+         # And we prepare for the rest.
+         $_ = $rem; redo;
 
       } elsif (s/^([C|V])\s*//) {
          $type = $1;
