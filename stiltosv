@@ -312,9 +312,13 @@ function automatic logic drivesig(input sig_t d);
 begin
    if (d == s0) return 1'b0;
    else if (d == s1) return 1'b1;
-   else if (d == sX) return 1'bx;
-   else if (d == sZ) return 1'bz;
-   else \$display("*E,ERROR: driving illegal value %s @%0t", d.name(),\$time());
+   // There is no good way to distinguish here in STIL between iX and sX or
+   // iZ and sZ.
+   else if (d == sX || d == iX) return 1'bx;
+   else if (d == sZ || d == iZ) return 1'bz;
+   else \$display("*E,ERROR: driving illegal value %s @%0t", d.name(),
+      \$time());
+   return 1'bx;
 end
 endfunction
 
@@ -322,25 +326,34 @@ function automatic logic issig(input sig_t d, input logic val);
 begin
    if (d == iL) return val === 1'b0;
    else if (d == iH) return val === 1'b1;
-   else if (d == iX) return 1'b1;
-   else if (d == iZ) return val === 1'bz;
+   // There is no good way to distinguish here in STIL between iX and sX or
+   // iZ and sZ.
+   else if (d == iX || d == sX) return 1'b1;
+   else if (d == iZ || d == sZ) return val === 1'bz;
    else \$display("*E,ERROR: checking to illegal value %s @%0t", d.name(),
       \$time());
+   return 1'b0;
 end
 endfunction
 
-function automatic logic driveorcheck(input sig_t d, input drv, ref logic val);
+function automatic logic driveorcheck(input sig_t d, input logic val,
+      ref logic drv);
 begin
    if (d == s0) drv = 1'b0;
    else if (d == s1) drv = 1'b1;
-   else if (d == sX) drv = 1'bx;
-   else if (d == sZ) drv = 1'bz;
    else if (d == iL) return val === 1'b0;
    else if (d == iH) return val === 1'b1;
-   else if (d == iX) return 1'b1;
-   else if (d == iZ) return val === 1'bz;
-   else \$display("*E,ERROR: drive or check value %s @%0t", d.name(),
+   // There is no good way to distinguish here in STIL between iX and sX or
+   // iZ and sZ.
+   else if (d == sX || d == iX) drv = 1'bz;
+   else if (d == sZ || d == iZ) begin
+      drv = 1'bz;
+      return val === 1'bz;
+   end else \$display("*E,ERROR: drive or check value %s @%0t", d.name(),
       \$time());
+
+   // Drive cases we return match true.
+   return 1'b1;
 end
 endfunction
 
