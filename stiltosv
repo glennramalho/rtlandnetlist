@@ -80,10 +80,9 @@ $modulename =~ s/\..*//;
 if ($modulename eq "") { $modulename = "test"; }
 
 ##################
-# Subroutine: set()
+# Subroutine: more()
 #
-# This subroutine will recursively go down the bus and signal declarations
-# until the base pins and set the values to an array of values.
+# This subroutine trims white space in the next line of code read in.
 #
 sub more {
    local($l) = @_;
@@ -131,6 +130,7 @@ sub set {
 sub convert {
    local($vec) = @_;
 
+   $vec =~ s/[\’\`\"\']//g;
    # We use the ? as a marker to where the vector should go. So we remove
    # any preexisting questionmarks (there should not be any).
    $vec =~ s/\?//g;
@@ -288,16 +288,14 @@ EOF
 ################################################################################
 # Main
 ################################################################################
-$storeline = "";
 $lvl = 0;
 @v = ();
 
 while (<STIL>) {
-   $_ = $storeline . $_; $storeline = "";
+   print "LINE:$.: $_\n" if $opt_d;
    s#//.*##;
    s/^\s+//;
    s/\s+$//;
-   
 
    # If we see a close, we are done with a section. We then just pop it.
    # For some cases we also need to close the data in the file.
@@ -329,20 +327,20 @@ while (<STIL>) {
       # If we see a shift or a loop, we convert them into a for loop. They are
       # quite similar, the main difference is shift takes no argument, it is
       # set to the size of the scan pattern.
-      if (/^Shift\s*/) {
+      if (s/^Shift\s*$O//) {
          push @stack, "Shift";
          # In reality we are supposed to count how many times the # is used
          # outside the shift loop and deduct those. That is a bit complicated
          # so we will leave that for later.
          print SV "${indent}for(i = 0; i < L; i = i + 1) begin\n";
          $indent = $indent . (" " x 3);
-         next;
+         redo;
       # Loop is quite simple, the number of times is a simple constant,
-      } elsif (/^Loop\s*([0-9]+)/) {
+      } elsif (s/^Loop\s*([0-9]+)\s*$O//) {
          push @stack, "Loop";
          print SV "${indent}for(i = 0; i < $1; i = i + 1) begin\n";
          $indent = $indent . (" " x 3);
-         next;
+         redo;
 
       # Macros and Calls look almost the same. The difference isinside the task.
       } elsif (s/^(Call|Macro)\s+([^\s;]+)//) {
@@ -410,14 +408,14 @@ while (<STIL>) {
          # We got a C or V. We need to parse it. First we need to get the whole
          # pattern. This one does not have a name label.
          do {
-            ($pat, $rem) = extract_bracketed($_);
-            if ($rem !~ m/^\s*$/) { $_ = $_ . more("" . <STIL>); }
-         } until(eof(STIL) || $rem eq "");
+            ($line, $rem) = extract_bracketed($_);
+            if ($line =~ m/^\s*$/) { print "AT\n"; $_ = $_ . more("" . <STIL>); }
+         } until(eof(STIL) || $line !~ m/^\s*$/);
 
          # Now we take the line and grab the patterns.
-         s/^$O\s*//;
-         s/\s*$C$//;
-         @pats = split /\s*;\s*/;
+         $line =~ s/^$O\s*//;
+         $line =~ s/\s*$C$//;
+         @pats = split /\s*;\s*/, $line;
 
          if ($opt_d) { print "pat ${opt_i}[$.]\n"; }
 
@@ -430,29 +428,30 @@ while (<STIL>) {
             $pat =~ m/(.*)=(.*)/;
             $bus = $1; $set = $2;
 
-            # We got a pattern, so we first expand the WFC chars.
-            $set = convert($set);
+            # Now we need to first check to see if we see a hash. If we do, it
+            # is a scan element. We need to set it to a value from the list.
+            if ($set =~ /#/ && $scansig{$bus} ne "") {
+               print SV "${indent}drive[$pos{$scansig{$bus}}] = ",
+                  "\$pop_front(list_$bus);\n";
 
-            # And we flatten the bus and set apply the WFC chars vector to the
-            # signals. It returns the position where if finished, which we
-            # discard, and the signal values as a list.
-            ($p, @v) = set($bus, $set, @v);
+            # If it is not a bus, we split and set the bits accordingly.
+            } else {
+               # We got a pattern, so we first expand the WFC chars.
+               $set = convert($set);
 
-            # And we print the bus.
-            if ($opt_d) {
-               print "   $type :: $bus = $set\n";
+               # And we flatten the bus and set apply the WFC chars vector to
+               # the signals. It returns the position where if finished, which
+               # we discard, and the signal values as a list.
+               ($p, @v) = set($bus, $set, @v);
+
+               # And we print the bus.
+               if ($opt_d) {
+                  print "   $type :: $bus = $set\n";
+               }
             }
          }
 
          if ($opt_d) {print "   ", join(":", @v), "\n"; }
-
-         # Now we need to set the values.
-         foreach $pin (keys %pos) {
-            if ($v[$pos{$pin}] eq '#') {
-               print SV "${indent}k_$pin = \$pop_front(list_$pin);\n";
-               $v[$pos{$pin}] = "k_$pin";
-            }
-         }
 
          # And we assemble the drive line and print it.
          $pat = wfctosv(join(',', @v));
@@ -460,6 +459,9 @@ while (<STIL>) {
 
          # If we are at a V, we then need to put the call.
          if ($type eq "V") { print SV "${indent}wave();\n"; }
+
+         $_ = $rem;
+         redo;
       } elsif (/^call\s+([\S]+)/) {
          print SV "proc_$1();\n";
       } elsif (/^Shift/) {
@@ -474,6 +476,7 @@ while (<STIL>) {
          if ($stack[$#stack] eq "Procedures") { push @stack, "Call";}
          else { push @stack, "Macro"; }
          $callname = $1;
+         if ( $opt_d ) { print $stack[$#stack], " ", $callname, "\n"; }
          $indent = " " x 3;
          if ($stack[$#stack] eq "Call") {
             print SV "task call_$callname (input int L);\n";
@@ -591,7 +594,7 @@ while (<STIL>) {
           # Anytime we find a scan, we need to declare some support lines for
           # it.
           if ($scan{$name}) {
-            print SV "sig_t list_${scansig{$name}}[]; int k_$scansig{$name};\n";
+            print SV "sig_t list_$name\[\]; int k_$name;\n";
           }
       }
    }
@@ -613,6 +616,13 @@ while (<STIL>) {
    } elsif (/^Procedures/) {
       push @stack, "Procedures";
       next;
+   } elsif (/^MacroDefs/) {
+      push @stack, "MacroDefs";
+      next;
+   } else {
+      # Ignored commands are printed so that we can keep track of what was
+      # skipped.
+      warn "${progname}: skipped ${opt_o}[$.] command $1\n" if /^(\s+)/;
    }
 }
 
