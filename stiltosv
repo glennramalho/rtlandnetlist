@@ -175,6 +175,29 @@ sub wfctosv {
 }
 
 ###################
+# Subroutine: gettillbracket()
+#
+# Grabs the line until the next bracket close.
+#
+sub gettillbracket {
+   local($FILE, $in) = @_;
+   local($line, $rem);
+
+   $in = more($in);
+   do {
+      ($line, $rem) = extract_bracketed($in);
+      if ($line =~ m/^\s*$/) { $in = $in . more("" . <$FILE>); }
+   } until(eof(STIL) || $line !~ m/^\s*$/);
+   
+   # We also get rid of the brackets.
+   $line =~ s/^$O\s*//;
+   $line =~ s/\s*$C$//;
+
+   # And we return the bracketed line ad the remainder of the line.
+   return ($line, $rem);
+}
+
+###################
 # Subroutine: begin_sv()
 #
 # Generates the header for the SV file.
@@ -352,10 +375,7 @@ while (<STIL>) {
          # If the line has an open brace, we need to get the arguments. If
          # not we do not have any.
          if (/$O/) {
-            do {
-               ($args, $rem) = extract_bracketed($_);
-               if ($rem !~ m/^\s*$/) { $_ = $_ . more("" . <STIL>); }
-            } until(eof(STIL) || $rem eq "");
+            ($args, $rem) = gettillbracket($_);
 
             # And we do a bit of processing.
             $args =~ s/[$O$C]//g;
@@ -365,6 +385,9 @@ while (<STIL>) {
             # Now we split up the arguments line into the individual scan items.
             $args =~ s/\s*;\s*/;/;
             @_ = split /\s*;\s*/, $args;
+
+            # And we return.
+            $_ = $rem; redo;
          } else {
             @_ = ();
          }
@@ -407,10 +430,7 @@ while (<STIL>) {
          $type = $1;
          # We got a C or V. We need to parse it. First we need to get the whole
          # pattern. This one does not have a name label.
-         do {
-            ($line, $rem) = extract_bracketed($_);
-            if ($line =~ m/^\s*$/) { print "AT\n"; $_ = $_ . more("" . <STIL>); }
-         } until(eof(STIL) || $line !~ m/^\s*$/);
+         ($line, $rem) = gettillbracket(\*STIL, $_);
 
          # Now we take the line and grab the patterns.
          $line =~ s/^$O\s*//;
@@ -472,20 +492,26 @@ while (<STIL>) {
    # In the Procedures, we need to find the different procedures to declare
    # them. We do the same for Macros
    elsif ($stack[$#stack] eq "Procedures" || $stack[$#stack] eq "MacroDefs") {
-      if (s/^(\S+)\s*//) {
+      if (s/^(\S+)\s*$O//) {
          if ($stack[$#stack] eq "Procedures") { push @stack, "Call";}
          else { push @stack, "Macro"; }
          $callname = $1;
          if ( $opt_d ) { print $stack[$#stack], " ", $callname, "\n"; }
          $indent = " " x 3;
+         # We can now print the macro or procedure header. We always put a
+         # shift size argument.
          if ($stack[$#stack] eq "Call") {
             print SV "task call_$callname (input int L);\n";
          } else {print SV "task macro_$callname (input int L);\n";}
          print SV "begin\n";
+
          # We only blank out the definitions for calls.
          if ($stack[$#stack] eq "Call") {
             print SV "${indent}drive = '{default:sX};\n";
          }
+
+         # And we go back to see the contents.
+         redo;
       }
    }
 
@@ -493,14 +519,11 @@ while (<STIL>) {
    elsif (s/^Signals\s+//) {
       # The format is the keyword, an optional name in quotes and a braced
       # entry.
-      $l = "";
-      do {
-         ($nameblock, $rem) = extract_quotelike($_);
-         ($signalgroups{$nameblock}, $rem) = extract_bracketed($rem);
-         if ($rem !~ m/^\s*$/) { $_ = $_ . more("" . <STIL>); }
-      } until(eof(STIL) || $rem eq "");
-      s/^\s*{\s*//; s/\s*}\s*$//;
-      $signals{$nameblock} = $_;
+      ($nameblock, $rem) = extract_quotelike($_);
+      ($line, $rem) = gettillbracket(\*STIL, $rem);
+
+      # We get the line and set it to the signals block we found.
+      $signals{$nameblock} = $line;
       $pins = $signals{$nameblock};
       @pins = split /\s*;\s*/, $pins;
 
@@ -532,28 +555,24 @@ while (<STIL>) {
 
       # Now that we have the signals we can begin generating the SV file
       begin_sv();
-   }
+
+      # And return.
+      $_ = $rem; redo;
+
    # Most statements follow the pattern keyword, optional arg, optional attrs.
-   elsif (s/^SignalGroups\s+//) {
+   } elsif (s/^SignalGroups\s+//) {
       # The format is the keyword, an optional name in quotes and a braced
       # entry.
-      do {
-         ($nameblock, $rem) = extract_quotelike($_);
-         ($signalgroups{$nameblock}, $rem) = extract_bracketed($rem);
-         if ($rem !~ m/^\s*$/) { $_ = $_ . more("" . <STIL>); }
-      } until(eof(STIL) || $rem eq "");
-      s/^\s*{\s*//; s/\s*}\s*$//;
+      ($nameblock, $rem) = extract_quotelike($_);
+      ($line, $rem) = gettillbracket(\*STIL, $rem);
 
       # We gather the SignalGroup set.
-      $signalgroups{$namedblock} = $_;
+      $signalgroups{$namedblock} = $line;
 
-      # Now we replace the braces with angle brackets, to make it easier to
-      # parse. We also replace the semicolons in brackets with something else.
-      s/\{/</g; s/\}/>;/g;
+      # We also replace the semicolons in brackets with something else.
       while(s/\<([^<>]*);([^<>]*)\>/<$1!$2>/) {}
 
       # Now we split by semicolons to separate the commands.
-      s/^\s+//; s/\s+$//;
       @_ = split /\s*;\s*/, $_;
 
       # We can now break the signal groups into group name, members and options.
@@ -597,6 +616,10 @@ while (<STIL>) {
             print SV "sig_t list_$name\[\]; int k_$name;\n";
           }
       }
+
+      # And return.
+      $_ = $rem; redo;
+
    }
    # If we see a pattern, we create it. At the start of every pattern we need
    # to reset the V bus.
