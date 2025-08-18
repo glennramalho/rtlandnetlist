@@ -118,7 +118,7 @@ sub set {
          $p = $p + $incp;
       }
    }
-   
+
    return ($p, @v);
 }
 
@@ -240,7 +240,7 @@ sub gettillbracket {
       ($line, $rem) = extract_bracketed($in);
       if ($line =~ m/^\s*$/) { $in = $in . more("" . <$FILE>); }
    } until(eof(STIL) || $line !~ m/^\s*$/);
-   
+
    # We also get rid of the brackets.
    $line =~ s/^$O\s*//;
    $line =~ s/\s*$C$//;
@@ -359,12 +359,13 @@ endtask
 
 EOF
 }
- 
+
 ################################################################################
 # Main
 ################################################################################
 $lvl = 0;
 @v = ();
+$patexec = "";
 
 while (<STIL>) {
    print "LINE:$.: $_\n" if $opt_d;
@@ -687,15 +688,15 @@ while (<STIL>) {
       # And return.
       $_ = $rem; redo;
 
-   }
    # If we see a pattern, we create it. At the start of every pattern we need
    # to reset the V bus.
-   elsif (/^Pattern\s+(.*)\s*$O/) {
-      $patname = $1; 
+   } elsif (/^Pattern\s+(.*)\s*$O/) {
+      $patname = $1;
       $patname =~ s/^\s+//;
       $patname =~ s/\s+$//;
       $patname =~ s/[\’\`\"\']//g;
       $patname =~ s/\s/_/g;
+      print "Pattern :: $patname\n" if $opt_d;
       push @stack, "Pattern";
       print SV "task pattern_$patname();\n";
       print SV "int i;\n";
@@ -703,6 +704,56 @@ while (<STIL>) {
       $indent = " " x 3;
       print SV "${indent}drive = '{default:sX};\n";
       next;
+
+   # A pattern burst is a set of patterns in sequence.
+   } elsif (/^PatternBurst\s+(.*)\s*$O/) {
+      $burstname = $1;
+      $burstname =~ s/^\s+//;
+      $burstname =~ s/\s+$//;
+      $burstname =~ s/[\’\`\"\']//g;
+      $burstname =~ s/\s/_/g;
+      push @stack, "PatternBurst";
+      # All we do is record it as we need the PatList.
+      next;
+
+   # And once we get a pattern list, we can build the task, but we just store
+   # it as it needs to go at the end. STIL is inverted.
+   } elsif (s/^PatList\s*//) {
+      # We now collect the PatList.
+      ($line, $rem) = gettillbracket(\*STIL, $_);
+
+      # We only store it if we have a pattern burst.
+      if ($stack[$#stack] ne "PatternBurst") {
+         warn
+            "${progname}: ${opt_o}[$.]: skipped PatList outside PatternBurst\n";
+      } else { $patburst{$burstname} = $line; }
+
+      # And we go to the next segment.
+      $_ = $rem; redo;
+
+   # PatternExec does the calls.
+   } elsif (s/^PatternExec\s*//) {
+      # We collect the exec pattern.
+      ($line, $rem) = gettillbracket(\*STIL, $_);
+      @execcmds = split /\s*;\s*/, $line;
+
+      # And we look for the pattern burst.
+      foreach $execcmd (@execcmds) {
+         print "Got '$execcmd' in PatternBurst\n" if $opt_d;
+         if ($execcmd =~ m/PatternBurst\s+(\S+)\s*/) {
+            if ($patexec ne "") {
+               warn
+               "${progname}: ${opt_o}[$.]: only one pattern exec is allowed.\n";
+            } else {
+               $patexec = $1;
+               $patexec =~ s/[\’\`\"\']//g;
+            }
+         }
+      }
+
+      next;
+
+   # Declarations we just push onto the stack and process line-by-line.
    } elsif (/^Procedures/) {
       push @stack, "Procedures";
       next;
@@ -714,6 +765,30 @@ while (<STIL>) {
       # skipped.
       warn "${progname}: skipped ${opt_o}[$.] command $1\n" if /^(\S+)/;
    }
+}
+
+# Now we need to dump the pattern bursts.
+foreach $burstname (keys %patburst) {
+   print $burstname, "<<\n";
+   $pats = $patburst{$burstname};
+   @pats = split /\s*;\s*/, $pats;
+
+   print SV "task patternburst_$burstname();\n";
+   print SV "begin\n";
+   foreach $pat (@pats) {
+      print SV "   pattern_$pat();\n";
+   }
+   print SV "end\n";
+   print SV "endtask\n\n";
+}
+
+# And we now put the pattern burst.
+if ($patexec) {
+   print SV "task patternexec();\n";
+   print SV "begin\n";
+   print SV "   patternburst_$patexec();\n";
+   print SV "end\n";
+   print SV "endtask\n\n";
 }
 
 print SV "endmodule\n";
