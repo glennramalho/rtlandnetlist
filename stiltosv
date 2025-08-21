@@ -39,7 +39,8 @@ basic STIL.
 -o     specifies output file
 
 # Currently supported constructs:
-Signal, SignalGroups without subtractions, one waveform table.
+Signal, SignalGroups without subtractions, Macros and Procedures with nesting,
+Patterns and PatternBursts.
 ";
 
 use Getopt::Std;
@@ -76,7 +77,7 @@ if ($opt_o =~ m/\.gz$/) {
 $O = "\{";
 $C = "\}";
 $modulename = $opt_o;
-$modulename =~ s/\..*//;
+$modulename =~ s/\..*$//;
 if ($modulename eq "") { $modulename = "test"; }
 
 ##################
