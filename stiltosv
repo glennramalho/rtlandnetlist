@@ -202,8 +202,9 @@ sub convert {
       # For the \w all we do is dump the w.
       } elsif ($segment =~ s/^w\s*//) {
          $list[$n] = $segment;
-      # And we give a warning if we do not recognize it.
-      } elsif ($segment =~ /[^01PLHZX]/) {
+      # And we give a warning if we do not recognize it. Note that it is ok
+      # for a group to begin without the w.
+      } elsif ($segment =~ /^[^01PLHZX]/) {
          warn
          "${progname}: ${opt_i}[$.]: skipped unrecognized WFC key \\$segment\n";
       }
@@ -336,26 +337,17 @@ begin
 end
 endfunction
 
-function automatic logic driveorcheck(input sig_t d, input logic val,
-      ref logic drv);
-begin
-   if (d == s0) drv = 1'b0;
-   else if (d == s1) drv = 1'b1;
-   else if (d == iL) return val === 1'b0;
-   else if (d == iH) return val === 1'b1;
-   // There is no good way to distinguish here in STIL between iX and sX or
-   // iZ and sZ.
-   else if (d == sX || d == iX) drv = 1'bz;
-   else if (d == sZ || d == iZ) begin
-      drv = 1'bz;
-      return val === 1'bz;
-   end else \$display("*E,ERROR: drive or check value %s @%0t", d.name(),
-      \$time());
-
-   // Drive cases we return match true.
-   return 1'b1;
+`define driveorcheck(d, val, drv, a) \\
+begin \\
+   if (d == s0) begin drv = 1'b0; a = 1'b1; end \\
+   else if (d == s1) begin drv = 1'b1; a = 1'b1; end \\
+   else if (d == iL) begin a = val === 1'b0; end \\
+   else if (d == iH) begin a = val === 1'b1; end \\
+   else if (d == sX || d == iX) begin drv = 1'bz; a = 1'b1; end \\
+   else if (d == sZ || d == iZ) begin drv = 1'bz; a = val === 1'bz; end \\
+   else begin \$display("*E,ERROR: drive or check value %s @%0t", d.name(), \\
+      \$time()); a = 1'b0; end \\
 end
-endfunction
 
 // Write the tasks for the sigs.
 // task doX()...
@@ -567,7 +559,7 @@ while (<STIL>) {
       } elsif (/^Shift/) {
          push @stack, "Shift";
       } else {
-         warn "${progname}: skipped ${opt_o}[$.] command $1\n" if /^(\S+)/;
+         warn "${progname}: skipped ${opt_i}[$.] command $1\n" if /^(\S+)/;
       }
    }
 
@@ -714,7 +706,7 @@ while (<STIL>) {
       $patname =~ s/[\’\`\"\']//g;
       $patname =~ s/\s/_/g;
       if ($patname eq "") {
-         warn "${progname}: ${opt_o}[$.]: pattern has no name.\n";
+         warn "${progname}: ${opt_i}[$.]: pattern has no name.\n";
       }
       print "Pattern :: $patname\n" if $opt_d;
       push @stack, "Pattern";
@@ -733,7 +725,7 @@ while (<STIL>) {
       $burstname =~ s/[\’\`\"\']//g;
       $burstname =~ s/\s/_/g;
       if ($burstname eq "") {
-         warn "${progname}: ${opt_o}[$.]: pattern burst has no name.\n";
+         warn "${progname}: ${opt_i}[$.]: pattern burst has no name.\n";
       }
       push @stack, "PatternBurst";
       # All we do is record it as we need the PatList.
@@ -748,7 +740,7 @@ while (<STIL>) {
       # We only store it if we have a pattern burst.
       if ($stack[$#stack] ne "PatternBurst") {
          warn
-            "${progname}: ${opt_o}[$.]: skipped PatList outside PatternBurst\n";
+            "${progname}: ${opt_i}[$.]: skipped PatList outside PatternBurst\n";
       } else { $patburst{$burstname} = $line; }
 
       # And we go to the next segment.
@@ -766,7 +758,7 @@ while (<STIL>) {
          if ($execcmd =~ m/PatternBurst\s+(\S+)\s*/) {
             if ($patexec ne "") {
                warn
-               "${progname}: ${opt_o}[$.]: only one pattern exec is allowed.\n";
+               "${progname}: ${opt_i}[$.]: only one pattern exec is allowed.\n";
             } else {
                $patexec = $1;
                $patexec =~ s/[\’\`\"\']//g;
@@ -783,10 +775,15 @@ while (<STIL>) {
    } elsif (/^MacroDefs/) {
       push @stack, "MacroDefs";
       next;
+   # The Timing and STIL commands we just skip as we do not process them.
+   } elsif (/^STIL\s*/) {
+      next;
+   } elsif (s/^Timing.*$O/$O/) {
+      ($line, $rem) = gettillbracket(\*STIL, $_);
+   # Ignored commands are printed so that we can keep track of what was
+   # skipped.
    } else {
-      # Ignored commands are printed so that we can keep track of what was
-      # skipped.
-      warn "${progname}: skipped ${opt_o}[$.] command $1\n" if /^(\S+)/;
+      warn "${progname}: skipped ${opt_i}[$.] command $1\n" if /^(\S+)/;
    }
 }
 
