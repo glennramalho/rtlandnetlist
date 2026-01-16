@@ -147,6 +147,11 @@ sub convert {
    # We get rid of quotes.
    $vec =~ s/[\’\`\"\']//g;
 
+   # We get rid of the replace chars, as they should be simpler.
+   $v = $vec;
+   $vec =~ s/\\r(\d+) (\S+)/$2 x $1/e;
+   if ($v ne $vec) { print "$v -> $vec\n"; }
+
    # The vector can have a series of \x markers that indicate the format. We
    # can use them for a split.
    @list = split /\\/, $vec;
