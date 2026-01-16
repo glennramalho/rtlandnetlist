@@ -81,6 +81,18 @@ $modulename =~ s/\..*$//;
 if ($modulename eq "") { $modulename = "test"; }
 
 ##################
+# Subroutine: stripquotes()
+#
+# This subroutine strips the quotes of literals in STIL.
+#
+sub stripquotes {
+   local($l) = @_;
+   $l =~ s#^"\s*##;
+   $l =~ s#\s*"$##;
+   return $l;
+}
+
+##################
 # Subroutine: more()
 #
 # This subroutine trims white space in the next line of code read in.
@@ -238,13 +250,13 @@ sub wfctosv {
 # Grabs the line until the next bracket close.
 #
 sub gettillbracket {
-   local($FILE, $in) = @_;
+   local($FILE, $in, $sep) = @_;
    local($line, $rem);
 
    $in = more($in);
    do {
       ($line, $rem) = extract_bracketed($in);
-      if ($line =~ m/^\s*$/) { $in = $in . more("" . <$FILE>); }
+      if ($line =~ m/^\s*$/) { $in = $in . $sep . more("" . <$FILE>); }
    } until(eof(STIL) || $line !~ m/^\s*$/);
 
    # We also get rid of the brackets.
@@ -404,6 +416,14 @@ while (<STIL>) {
       }
       pop @stack;
       redo;
+   }
+
+   # Annotations we just print
+   elsif (s/^Ann\s+//) {
+      # The format is the keyword, an optional name in quotes and a braced
+      # entry.
+      print SV "// Ann $_\n";
+      $_ = $rem; redo;
    }
 
    # If we are in a call or pattern, we need to process the vectors.
@@ -591,6 +611,17 @@ while (<STIL>) {
       }
    }
 
+   # The header we just store.
+   elsif (s/^Header\s+//) {
+      # The format is the keyword, an optional name in quotes and a braced
+      # entry.
+      ($nameblock, $rem) = extract_quotelike($_);
+      ($line, $rem) = gettillbracket(\*STIL, $rem, "\n// ");
+      $line =~ s#// *$##;
+      print SV $line;
+      $_ = $rem; redo;
+   }
+
    # Most statements follow the pattern keyword, optional arg, optional attrs.
    elsif (s/^Signals\s+//) {
       # The format is the keyword, an optional name in quotes and a braced
@@ -610,9 +641,19 @@ while (<STIL>) {
          $decl =~ m/([^\s\[\]]+)(\[.*\])?\s+(.*)/;
          $name = $1;
          $busdecl = $2;
-         $dir{$name} = $3;
+         $dir = $3;
+         # We now do some basic processing
+         $name = stripquotes($name);
+         # The busses might have ".." instead of ":". We can just replace those.
          $busdecl =~ s/\.\./:/;
-         $busdecl{$name} = $busdecl;
+         # Now we flatten single bit busses as they can be messy to deal with.
+         if ($busdecl =~ /\[(\d+)\]/) {
+            $name = $name . '_' . $1;
+            $busdecl = "";
+            $busdecl{$name} = "";
+         }
+         # And finally we have the direction.
+         $dir{$name} = $dir;
          # The position is important as it guides the patterns.
          $pos{$name} = $pos;
          push @pinnames, $name;
