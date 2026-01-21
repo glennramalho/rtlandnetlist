@@ -150,7 +150,6 @@ sub convert {
    # We get rid of the replace chars, as they should be simpler.
    $v = $vec;
    $vec =~ s/\\r(\d+) (\S+)/$2 x $1/e;
-   if ($v ne $vec) { print "$v -> $vec\n"; }
 
    # The vector can have a series of \x markers that indicate the format. We
    # can use them for a split.
@@ -427,7 +426,7 @@ while (<STIL>) {
    elsif (s/^Ann\s+//) {
       # The format is the keyword, an optional name in quotes and a braced
       # entry.
-      print SV "// Ann $_\n";
+      print SV qq<\$display("Ann $_ @%0t", \$time());\n>;
       $_ = $rem; redo;
    }
 
