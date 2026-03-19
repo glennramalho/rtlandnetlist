@@ -1,0 +1,140 @@
+#!/usr/bin/perl
+################################################################################
+# Copyright (c) 2019 Glenn Ramalho
+################################################################################
+# File: netrename
+# Author: Glenn Ramalho
+################################################################################
+# Description: Extracts a subtree from a structural netlist with all it's
+#   subcomponents. Does not work with RTL.
+################################################################################
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+################################################################################
+
+$progname=$0;
+$progname=~s#.*/##;
+$version = '$Id$' . "\n";
+$usage=
+"usage: $progname [-hV]
+       $progname [-d] suffix file.v[.gz]\n";
+$help="
+This program renames all modules in a structural netlist to make it possible
+to load with other netlists without conflicting cell names. The result is sent
+to STDOUT.
+
+-h     help
+-V     Version
+-d     debug
+suffix suffix to add
+file.v source netlist
+";
+
+use Getopt::Std;
+getopts('hVd') || die $usage;
+
+if ($opt_h) {
+   printf $usage;
+   printf $help;
+   exit 0;
+}
+if ($opt_V) {
+   printf $version;
+   exit 0;
+}
+if (@ARGV != 2) {
+   die $usage;
+}
+
+$suffix = $ARGV[0];
+$netlist = $ARGV[1];
+
+# We first open the netlist. Netlists though are often compressed. So we need
+# to check the filename. If it ends in .gz, we gunzip it first.
+if ($netlist =~ m/\.gz$/) {
+   open NETLIST, "gunzip -c $netlist|" || die "$progname: $netlist: $!\n";
+} else {
+   open NETLIST, $netlist || die "$progname: $netlist: $!\n";
+}
+
+# We print a header
+print <<EOF;
+////////////////////////////////////////////////////////////////////////////////
+// Netlist $netlist with suffix $suffix added
+// Patched by $progname
+// Version: $opt_V
+////////////////////////////////////////////////////////////////////////////////
+EOF
+
+################################################################################
+# We then read the netlist looking for modules. When we find one we take note
+# and then scan inside looking for instances of modules already located to
+# rename.
+$inmodule = "";
+%module = ();
+while(<NETLIST>) {
+   # We first must remove the comments or they will confuse us. There should
+   # not be much here though as structural netlists usually are computer
+   # generated with no manipulation.
+
+   # We first skip the easy ones.
+   next if m#^\s*$#;
+   next if m#^\s*//#;
+   
+   # C++ style comments and single-line single line comments are easy, the
+   # multiline comments might need a few passes.
+   do {{
+      s#//.*##;
+      # C style singl
+      s#/\*.*\*/##g;
+      if (s#/\*.*##) {
+         $more = "";
+         while ($more !~ s#.*\*/## && ! eof(NETLIST)) { $more = <NETLIST>; }
+         $_ .= $more;
+         redo;
+      }
+   }};
+
+   # All lines should end with a semicolon. If one does not, we then need
+   # to attach the following lines too until we find it. endmodule keyword
+   # though does not have a semicolon!
+   while (! /;\s*$/ && ! /endmodule\s*$/ && ! eof (NETLIST) && ! m#//#) {
+      $_ .= <NETLIST>;
+   }
+
+   # If we find a module keyword, we store the name, as we will be looking for
+   # it's instances to rename.
+   if (s/^(\s*module\s+)(\S+)/$1$suffix$2/) {
+      print STDERR "Located module $2...\n" if $opt_d;
+      $inmodule = $2;
+      $module{$inmodule} = 1;
+
+   # endmodule will finish the module
+   } elsif ($_[0] eq "endmodule") {
+      $inmodule = "";
+   # If we are inside a module, we look for the instance. When we find it we
+   # rename it. Luckly in verilog the instance comes first.
+   } elsif ($inmodule ne "") {
+      if (m/^\s*(\S+)/) {
+         $inst = $1;
+         if ($module{$inst}) {
+            print STDERR "Replacing $inst\n" if $opt_d;
+            $_ =~ s/^(\s*)/$1$suffix/;
+         }
+      }
+   }
+}
+continue {
+   print $_;
+}
+
+exit 0;
