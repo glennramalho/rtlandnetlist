@@ -26,7 +26,7 @@ $progname=~s#.*/##;
 $version = '$Id$' . "\n";
 $usage=
 "usage: $progname [-hV]
-       $progname [-d] suffix file.v[.gz]\n";
+       $progname [-d] [-t top] suffix file.v[.gz]\n";
 $help="
 This program renames all modules in a structural netlist to make it possible
 to load with other netlists without conflicting cell names. The result is sent
@@ -35,12 +35,13 @@ to STDOUT.
 -h     help
 -V     Version
 -d     debug
+-t     do not rename top, given
 suffix suffix to add
 file.v source netlist
 ";
 
 use Getopt::Std;
-getopts('hVd') || die $usage;
+getopts('hVdt:') || die $usage;
 
 if ($opt_h) {
    printf $usage;
@@ -113,9 +114,11 @@ while(<NETLIST>) {
 
    # If we find a module keyword, we store the name, as we will be looking for
    # it's instances to rename.
+   $thisline = $_;
    if (s/^(\s*module\s+)(\S+)/$1$suffix$2/) {
       print STDERR "Located module $2...\n" if $opt_d;
       $inmodule = $2;
+      if ($inmodule eq $opt_t) { $_ = $thisline; }
       $module{$inmodule} = 1;
 
    # endmodule will finish the module
