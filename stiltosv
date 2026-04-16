@@ -79,6 +79,7 @@ $C = "\}";
 $modulename = $opt_o;
 $modulename =~ s/\..*$//;
 if ($modulename eq "") { $modulename = "test"; }
+$period = "";
 
 ##################
 # Subroutine: stripquotes()
@@ -374,6 +375,10 @@ task wave();
 begin
    fork
 EOF
+      # If we have a period statement, we place it here.
+      if ($period ne "") {
+         print SV "      #$period;\n";
+      }
       for $sig (0..($pos-1)) {
          print
            SV "      if (drive[$sig] != _U) do_$pinnames[$sig](drive[$sig]);\n";
@@ -674,9 +679,6 @@ while (<STIL>) {
          $pos = $pos + 1;
       }
 
-      # Now that we have the signals we can begin generating the SV file
-      begin_sv();
-
       # And return.
       $_ = $rem; redo;
 
@@ -825,7 +827,20 @@ while (<STIL>) {
    } elsif (/^STIL\s*/) {
       next;
    } elsif (s/^Timing.*$O/$O/) {
+      # Once we have finished reading the timing block we search for a period.
+      # Then we can start generating the files.
+
       ($line, $rem) = gettillbracket(\*STIL, $_);
+      # We do want the period, that will be useful.
+      if ($line =~ /Period\s*(\S+)/) {
+         $period = $1;
+         $period =~ s/^'\s*//;
+         $period =~ s/\s*'$//;
+         $period =~ s/\s+//;
+      }
+      # Now that we have the signals we can begin generating the SV file
+      begin_sv();
+
    # Ignored commands are printed so that we can keep track of what was
    # skipped.
    } else {
