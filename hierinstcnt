@@ -45,6 +45,7 @@ instantiated in the hierarchy.
 -l     specify maximum level depth (ignored with -c).
 -A     Multiply the area by a factor.
 -L     Multiply the leakage by a factor.
+-T     Report total for all netlists, instead of one report per netlist.
 file.v The file to be checked. If it ends in .gz it will be uncompressed first.
 
 ";
@@ -55,6 +56,7 @@ GetOptions(
    "V" => \$opt_V,
    "d" => \$opt_d,
    "S" => \$opt_S,
+   "T" => \$opt_T,
    "s=s" => \@opt_s,
    "i" => \$opt_i,
    "c" => \$opt_c,
@@ -114,9 +116,27 @@ sub getnum {
 # sub reportrow
 # Generates a row in the report table.
 sub reportrow {
-   local($name, $area, $power, $count, $repoarea) = @_;
+   local($name, $area, $power, $count, $repoarea, $atot, $ptot, $vtot) = @_;
    local($line);
-   if ($repoarea) {
+   if ($atot ne "") {
+       # If the name is too long we cap it
+       $name = substr($name, 0, 50) if length($name) > 50;
+       $atot = $area if ($atot == 0);
+       $ptot = $power if ($ptot == 0);
+       $vtot= $count if ($vtot == 0);
+
+       # Then we generare the line. We only generate the area and power if libs
+       # were defined.
+       if ($opt_s>0) {
+          $line =
+             sprintf("%-22s %10.3f(%6.2f%%) %10.5f(%6.2f%%) %7d(%6.2f%%)\n",
+                $name, $area, $area*100.0/$atot,
+                $power, $power*100.0/$ptot, $count, $count*100.0/$vtot);
+       } else {
+          $line =
+             sprintf("%-63s %7d(%6.2f%%)\n", $name, $count, $count*100.0/$vtot);
+       }
+   } elsif ($repoarea) {
       # If the name is too long we cap it
       $name = substr($name, 0, 50) if length($name) > 50;
 
@@ -125,12 +145,81 @@ sub reportrow {
          sprintf("%-50s %10.3f %10.5f %7d\n", $name, $area, $power, $count);
    } else {
       $name = substr($name, 0, 70) if length($name) > 70;
-      $line = sprintf("%-70s %7d\n", $name, $count);
+      $line = sprintf("%-72s %7d\n", $name, $count);
    }
    $line;
 }
 
+#######################################
+# sub generate_table
+# Generates the table with the results
+sub generate_table {
+   print "Generating Table...\n";
+
+   # Now we generate the table.
+
+   # For opt_c and opt_C we want percentages.
+   if (@opt_s>0 && $opt_c) {
+      $powerlabel = "power(" . $leakunit . ")";
+      printf("%-23s %19s %19s %16s\n", "Instance", "area", $powerlabel,"cells");
+      printf("%-23s %19s %19s %16s\n", "=" x 23, "=" x 19, "=" x 19, "=" x 16);
+   } elsif ($opt_c) {
+      printf("%-63s %16s\n", "Instance", "cells");
+      printf("%-63s %16s\n", "=" x 63, "=" x 16);
+   } elsif (@opt_s>0) {
+      $powerlabel = "power(" . $leakunit . ")";
+      printf("%-50s %10s %10s %7s\n", "Instance", "area", $powerlabel, "cells");
+      printf("%-50s %10s %10s %7s\n", "=" x 50, "=" x 10, "=" x 10, "=" x 7);
+   } else {
+      printf("%-72s %7s\n", "Instance", "cells");
+      printf("%-72s %7s\n", "=" x 72, "=" x 7);
+   }
+
+   @dump = ();
+   ($v, $p, $a) = getinst(0, $lastmodule, "");
+
+   # If we have opt_C, we are reporting the properties per cell and we defined
+   # a group method. Then we need to rearrange the table a bit.
+   if ($opt_C) {
+      %p = ();
+      %a = ();
+      %cnt = ();
+      for $component(keys %c) {
+         $c_family = $component;
+         $c_family =~ s/.*($opt_C).*/$1/ if ${opt_C};
+         $p{$c_family} = $p{$c_family} + $leak{$component} * $opt_L;
+         $a{$c_family} = $a{$c_family} + $area{$component} * $opt_A;
+         $cnt{$c_family} = $cnt{$c_family} + $c{$component};
+      }
+      for $c_family(sort keys %cnt) {
+         push @dump, reportrow($c_family, $a{$c_family}, $p{$c_family},
+            $cnt{$c_family}, @opt_s>0, $a, $p, $v);
+      }
+      push @dump, reportrow("Total", $a, $p, $v, @opt_s>0);
+
+   # If we are reporting instance counts, we generate the report here. If not,
+   # we then should have the report in the dump array.
+   } elsif ($opt_c) {
+      # And we generate the report.
+      foreach $component (sort keys %c) {
+         $cnt = $c{$component};           # Count
+         push @dump, reportrow($component,
+            $area{$component} * $opt_A, $leak{$component} * $opt_L,
+            $c{$component}, @opt_s>0, $a * $opt_A, $p * $opt_L, $v);
+      }
+      push @dump, reportrow("Total", $a, $p, $v, @opt_s>0);
+   }
+
+   # And now we generate the report.
+   for $_ (0..$#dump) {
+      print ${dump[$#dump-$_]};
+   }
+}
+
+
+################################################################################
 # If opt_s is used, we need to get the data from the liberty file.
+################################################################################
 foreach $opt_s (@opt_s) {
    if ($opt_s =~ m/\.gz$/) {
       open LIB, "gunzip -c $opt_s|" || die "$progname: $opt_s: $!\n";
@@ -377,9 +466,17 @@ sub getinst {
 
 sub procfile {
    local($FILE) = @_;
-   %ismodule = {};
+   %ismodule = ();
    $lastmodule = "";
-   %cnt = {};
+
+   # If we are not doing one table for all files, we reset the counters before
+   # starting a new file.
+   if (!$opt_T) {
+      %cnt = ();
+      %c = ();
+      %p = ();
+      %a = ();
+   }
 
    # If the file ends in .gz it must be gzipped. We unzip it and read it then.
    if ($FILE =~ m/\.gz$/) {
@@ -447,56 +544,11 @@ sub procfile {
    }
    close FILE;
 
-   print "Generating Table...\n";
-
-   # Now we generate the table.
-   if (@opt_s>0) {
-      $powerlabel = "power(" . $leakunit . ")";
-      printf("%-50s %10s %10s %7s\n", "Instance", "area", $powerlabel, "cells");
-      printf("%-50s %10s %10s %7s\n", "=" x 50, "=" x 10, "=" x 10, "=" x 7);
-   } else {
-      printf("%-70s %7s\n", "Instance", "cells");
-      printf("%-70s %7s\n", "=" x 70, "=" x 5);
-   }
-
-   @dump = ();
-   getinst(0, $lastmodule, "");
-
-   # If we have opt_C, we are reporting the properties per cell and we defined
-   # a group method. Then we need to rearrange the table a bit.
-   if ($opt_C) {
-      %p = ();
-      %a = ();
-      %cnt = ();
-      for $component(keys %c) {
-         $c_family = $component;
-         $c_family =~ s/.*($opt_C).*/$1/ if ${opt_C};
-         $p{$c_family} = $p{$c_family} + $leak{$component} * $opt_L;
-         $a{$c_family} = $a{$c_family} + $area{$component} * $opt_A;
-         $cnt{$c_family} = $cnt{$c_family} + $c{$component};
-      }
-      for $c_family(sort keys %cnt) {
-         push @dump, reportrow($c_family, $a{$c_family}, $p{$c_family},
-            $cnt{$c_family}, @opt_s>0);
-      }
-
-   # If we are reporting instance counts, we generate the report here. If not,
-   # we then should have the report in the dump array.
-   } elsif ($opt_c) {
-      # And we generate the report.
-      foreach $component (sort keys %c) {
-         print "key $component\n";
-         $p = $leak{$component} * $opt_L; # Power
-         $a = $area{$component} * $opt_A; # Area
-         $cnt = $c{$component};           # Count
-         push @dump, reportrow($component, $a, $p, $cnt, @opt_s>0);
-      }
-   }
-
-   # And now we generate the report.
-   for $_ (0..$#dump) {
-      print ${dump[$#dump-$_]};
-   }
+   # If we want one table per netlist, we do one table here.
+   generate_table() if (!$opt_T);
 }
 
 foreach (@ARGV) {procfile($_)};
+
+# If we want one total table we do it now.
+generate_table() if ($opt_T);
