@@ -115,10 +115,13 @@ while(<NETLIST>) {
    # If we find a module keyword, we store the name, as we will be looking for
    # it's instances to rename.
    $thisline = $_;
-   if (s/^(\s*module\s+)(\S+)/$1$suffix$2/) {
+   if (s/^(\s*module\s+)([^\s\(\)]+)/$1$suffix$2/) {
       print STDERR "Located module $2...\n" if $opt_d;
       $inmodule = $2;
-      if ($inmodule eq $opt_t) { $_ = $thisline; }
+      if ($inmodule eq $opt_t) {
+         print STDERR "Skipping matched top $inmodule\n" if $opt_d;
+         $_ = $thisline;
+      }
       $module{$inmodule} = 1;
 
    # endmodule will finish the module
@@ -127,7 +130,7 @@ while(<NETLIST>) {
    # If we are inside a module, we look for the instance. When we find it we
    # rename it. Luckly in verilog the instance comes first.
    } elsif ($inmodule ne "") {
-      if (m/^\s*(\S+)/) {
+      if (m/^\s*([^\s\(\)]+)/) {
          $inst = $1;
          if ($module{$inst}) {
             print STDERR "Replacing $inst\n" if $opt_d;
