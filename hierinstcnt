@@ -235,7 +235,7 @@ foreach $opt_s (@opt_s) {
 
       # For the leakage we need the power unit, the default value and the
       # cell value.
-      if ($lvl == 1 && /^leakage_power_unit\s*:\s*"?([0-9]*)([^0-9]+)"?\s*;/) {
+      if ($lvl == 1 && /^leakage_power_unit\s*:\s*"?([0-9]*)([^"0-9]+)"?\s*;/) {
          $leakmult=$1;
          $leakunit=$2;
       }
