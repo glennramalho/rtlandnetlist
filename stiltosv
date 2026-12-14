@@ -21,12 +21,14 @@
 # limitations under the License.
 ################################################################################
 
+use File::Basename;
+
 $progname=$0;
 $progname=~s#.*/##;
 $version = '$Id$' . "\n";
 $usage=
 "usage: $progname [-hV]
-       $progname -i in.stil -o out.sv\n";
+       $progname [-p] -i in.stil -o out.sv\n";
 $help="
 This program reads in a STIL file and generates an equivalent SystemVerilog
 program. The STIL language is full of extensions, so this is only for
@@ -35,6 +37,7 @@ basic STIL.
 -h     help
 -V     Version
 -d     debug
+-p     print a tag on every macro or pattern entry.
 -i     specifies input file, if .gz is present it will be uncompressed.
 -o     specifies output file
 
@@ -45,7 +48,7 @@ Patterns and PatternBursts.
 
 use Getopt::Std;
 use Text::Balanced qw(extract_quotelike extract_bracketed);
-getopts('hVi:o:d') || die $usage;
+getopts('hVi:o:dp') || die $usage;
 
 if ($opt_h) {
    printf $usage;
@@ -76,7 +79,7 @@ if ($opt_o =~ m/\.gz$/) {
 
 $O = "\{";
 $C = "\}";
-$modulename = $opt_o;
+$modulename = basename($opt_o);
 $modulename =~ s/\..*$//;
 if ($modulename eq "") { $modulename = "test"; }
 $period = "";
@@ -317,6 +320,10 @@ sub begin_sv {
    print SV <<EOF;
 typedef enum {s0, s1, sX, sZ, sP, iL, iH, iX, iZ, _U} sig_t;
 sig_t drive[$pincount];
+EOF
+   foreach (@lists) { print SV $_; }
+
+   print SV <<EOF;
 
 function automatic void setv(input sig_t pat[]);
 int i;
@@ -397,6 +404,7 @@ EOF
 $lvl = 0;
 @v = ();
 $patexec = "";
+@lists = ();
 
 while (<STIL>) {
    print "LINE:$.: $_\n" if $opt_d;
@@ -604,11 +612,14 @@ while (<STIL>) {
          $indent = " " x 3;
          # We can now print the macro or procedure header. We always put a
          # shift size argument.
-         if ($stack[$#stack] eq "Call") {
-            print SV "task call_$callname (input int L);\n";
-         } else {print SV "task macro_$callname (input int L);\n";}
+         if ($stack[$#stack] eq "Call") { $q = "call_"; }
+         else { $q = "macro"; }
+         print SV "task ${q}_$callname (input int L);\n";
          print SV "int i;\n";
          print SV "begin\n";
+         if ($opt_p) {
+            print SV "   \$display(\"- ${q}_$callname @%0t\", \$time());\n";
+         }
 
          # We only blank out the definitions for calls.
          if ($stack[$#stack] eq "Call") {
@@ -738,7 +749,7 @@ while (<STIL>) {
           # Anytime we find a scan, we need to declare some support lines for
           # it.
           if ($scan{$name}) {
-            print SV "sig_t list_$name\[\$\];\n";
+            push @lists, "sig_t list_$name\[\$\];\n";
           }
       }
 
@@ -762,6 +773,9 @@ while (<STIL>) {
       print SV "int i;\n";
       print SV "begin\n";
       $indent = " " x 3;
+      if ($opt_p) {
+         print SV "${indent}\$display(\"- pattern_$patname @%0t\", \$time());\n";
+      }
       print SV "${indent}drive = '{default:sX};\n";
       next;
 
@@ -832,7 +846,7 @@ while (<STIL>) {
 
       ($line, $rem) = gettillbracket(\*STIL, $_);
       # We do want the period, that will be useful.
-      if ($line =~ /Period\s*(\S+)/) {
+      if ($line =~ /Period\s*([^\n\s;]+)/) {
          $period = $1;
          $period =~ s/^'\s*//;
          $period =~ s/\s*'$//;
