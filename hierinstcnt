@@ -26,7 +26,8 @@ $progname=~s#.*/##;
 $version = '$Id$' . "\n";
 $usage=
 "usage: $progname [-hV]
-       $progname [-dSic] [-s lib] [-l level] [-A factor] [-L factor]
+       $progname [-dS] -P dir [-s lib]
+       $progname [-dSicT] [-s lib] [-l level] [-A factor] [-L factor]
                  [-C pat] file.v\n";
 $help="
 This program prints the cells in a Verilog netlist and how many times each is
@@ -35,6 +36,7 @@ instantiated in the hierarchy.
 -h     help
 -V     Version
 -d     debug, implies -S
+-P     precompile libraries
 -S     list library stats
 -s     calculate power using the following liberty file. If the file ends in
          .gz it will be uncompressed first.
@@ -62,6 +64,7 @@ GetOptions(
    "i" => \$opt_i,
    "c" => \$opt_c,
    "C=s" => \$opt_C,
+   "P=s" => \$opt_P,
    "l=i" => \$opt_l,
    "A=f" => \$opt_A,
    "L=f" => \$opt_L) || die $usage;
@@ -75,7 +78,10 @@ if ($opt_V) {
    printf $version;
    exit 0;
 }
-if (@ARGV < 1) {
+if ($opt_P && @ARGV > 0) {
+   die "$progmname: -P cannot be used with verilog files to process\n";
+}
+if (@ARGV < 1 && !$opt_P) {
    die $usage;
 }
 # Some options imply others.
@@ -259,7 +265,26 @@ foreach $opt_s (@opt_s) {
       s/\s*$//;
       next if /^$/;
 
-      # We grab the keyword for this line, if any.
+      # If this is a preprocessed library, we just extract the data.
+      if ($opt_s =~ m/\.P(\.gz)?/) {
+         $cellname = "";
+         $cellname = $1 if m/cell\s+([^:]+)/;
+         $area{$cellname} = $1 if m/area\s*=\s*([0-9\.]+)/;
+         if (m/leakage\s*=\s*([0-9\.]+)([A-Za-z]+)\s*\[(.*)\]/) {
+            $leak{$cellname} = $1;
+            $leakunit = $2;
+            $method = $3;
+         }
+         if ($opt_S) {
+            print "cell $cellname:";
+            print " area = $area{$cellname}";
+            print ", leakage = $leak{$cellname}$leakunit [$method]";
+            print "\n";
+         }
+         next;
+      }
+
+      # If it was not preprocessed, we assume it is liberty.
       m/^([^{}\s]+)/;
       $keyword = $1;
 
@@ -306,27 +331,27 @@ foreach $opt_s (@opt_s) {
             # 3rd: average of each when leakage_power set
             # 4th: default_leakage_power
             if (defined $leak{$cellname}) {
-               $method = "cell_leakage_power";
+               $method{$cellname} = "cell_leakage_power";
             }
             elsif (defined $libleak{"--"}) {
                $leak{$cellname} = $libleak{"--"};
-               $method = "leak_no_when";
+               $method{$cellname} = "leak_no_when";
             }
             elsif (%libleak != 0) {
                $leak{$cellname} = 0.0;
-               $method = "leak_avg";
+               $method{$cellname} = "leak_avg";
                for(values %libleak) { $leak{$cellname} = $leak{$cellname} + $_;}
                $leak{$cellname} =
                   ($leak{$cellname} / (keys %libleak)) * $leakmult;
             }
             else {
-               $method = "default";
+               $method{$cellname} = "default";
                $leak{$cellname} = $default_leakage_power * $leakmult;
             }
             if ($opt_S) {
                print "cell $cellname:";
                print " area = $area{$cellname}";
-               print ", leakage = $leak{$cellname}$leakunit [$method]";
+               print ", leakage = $leak{$cellname}$leakunit [$method{$cellname}]";
                print "\n";
             }
             $cellname = "";
@@ -365,12 +390,25 @@ foreach $opt_s (@opt_s) {
       if ($lvl == 2 && /^area\s*:\s*(.*)\s*;/) {
          $area{$cellname} = getnum($1);
       }
-
    }
    close LIB;
 
    print "LIB $opt_s\n";
    print "Leakage Unit $leakunit\n";
+
+   if ($opt_P && $opt_s !~ m/\.P(.gz)?/) {
+      $basename = $opt_s;
+      $basename =~s#.*/##;
+      $basename =~s#\..*##;
+      open PRE, ">$opt_P/$basename.lib.P" || die "$progname: $opt_P: $!\n";
+      foreach $cellname (keys %area) {
+         print PRE "cell $cellname:";
+         print PRE " area = $area{$cellname}";
+         print PRE
+            ", leakage = $leak{$cellname}$leakunit [$method{$cellname}]\n";
+      }
+      close PRE;
+   }
 }
 
 # If the -A or -L was not used, we set it to a default.
