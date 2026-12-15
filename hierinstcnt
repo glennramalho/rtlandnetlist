@@ -27,7 +27,7 @@ $version = '$Id$' . "\n";
 $usage=
 "usage: $progname [-hV]
        $progname [-dS] -P dir [-s lib]
-       $progname [-dSicT] [-s lib] [-l level] [-A factor] [-L factor]
+       $progname [-dSicT] [-P dir] [-s lib] [-l level] [-A factor] [-L factor]
                  [-C pat] file.v\n";
 $help="
 This program prints the cells in a Verilog netlist and how many times each is
@@ -77,9 +77,6 @@ if ($opt_h) {
 if ($opt_V) {
    printf $version;
    exit 0;
-}
-if ($opt_P && @ARGV > 0) {
-   die "$progmname: -P cannot be used with verilog files to process\n";
 }
 if (@ARGV < 1 && !$opt_P) {
    die $usage;
@@ -240,6 +237,20 @@ sub generate_table {
 # If opt_s is used, we need to get the data from the liberty file.
 ################################################################################
 foreach $opt_s (@opt_s) {
+   # If -P was requested and there is already a processed version of this file
+   # we use it.
+   if ($opt_P) {
+      $basename = $opt_s;
+      $basename =~ s#.*/##;
+      $basename =~ s#\..*##;
+      if (-f "$opt_P/$basename.lib.P") {
+         $opt_s = "$opt_P/$basename.lib.P";
+      } elsif (-f "$opt_P/$basename.lib.P.gz") {
+         $opt_s = "$opt_P/$basename.lib.P.gz";
+      }
+   }
+
+   # Now we open the file.
    if ($opt_s =~ m/\.gz$/) {
       open LIB, "gunzip -c $opt_s|" || die "$progname: $opt_s: $!\n";
    } else {
@@ -269,6 +280,7 @@ foreach $opt_s (@opt_s) {
       if ($opt_s =~ m/\.P(\.gz)?/) {
          $cellname = "";
          $cellname = $1 if m/cell\s+([^:]+)/;
+         $celllib{$cellname} = $opt_s;
          $area{$cellname} = $1 if m/area\s*=\s*([0-9\.]+)/;
          if (m/leakage\s*=\s*([0-9\.]+)([A-Za-z]+)\s*\[(.*)\]/) {
             $leak{$cellname} = $1;
@@ -396,10 +408,13 @@ foreach $opt_s (@opt_s) {
    print "LIB $opt_s\n";
    print "Leakage Unit $leakunit\n";
 
+   # Now we check, if we were processing a lib file and -P was used, we generate
+   # a preprocessed version.
    if ($opt_P && $opt_s !~ m/\.P(.gz)?/) {
       $basename = $opt_s;
       $basename =~s#.*/##;
       $basename =~s#\..*##;
+      print "Generating $opt_P/$basename.lib.P...\n";
       open PRE, ">$opt_P/$basename.lib.P" || die "$progname: $opt_P: $!\n";
       foreach $cellname (keys %area) {
          print PRE "cell $cellname:";
