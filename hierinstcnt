@@ -36,10 +36,14 @@ instantiated in the hierarchy.
 -h     help
 -V     Version
 -d     debug, implies -S
--P     precompile libraries
+-P     Use preprocessed libraries. If one is available in the specified
+         directory, it will be used from there. If not, it will process it and
+         store it in the directory to reference later. Preprocessed files can
+         be gzipped if desired.
 -S     list library stats
 -s     calculate power using the following liberty file. If the file ends in
-         .gz it will be uncompressed first.
+         .gz it will be uncompressed first. If it ends in .P or .P.gz, then
+         it assumes it is a preprocessed library, so data is read from there.
 -i     print hierarchy in instances instead of modules
 -c     print report by libcell component instead of hierarchy
 -C     same as -c but can be used to send a pattern to strip the name.
@@ -281,8 +285,8 @@ foreach $opt_s (@opt_s) {
          $cellname = "";
          $cellname = $1 if m/cell\s+([^:]+)/;
          $celllib{$cellname} = $opt_s;
-         $area{$cellname} = $1 if m/area\s*=\s*([0-9\.]+)/;
-         if (m/leakage\s*=\s*([0-9\.]+)([A-Za-z]+)\s*\[(.*)\]/) {
+         $area{$cellname} = $1 if m/area\s*=\s*([0-9\.\+\-e]+)/;
+         if (m/leakage\s*=\s*(\S+)([A-Za-z]+W)\s*\[(.*)\]/) {
             $leak{$cellname} = $1;
             $leakunit = $2;
             $method = $3;
@@ -416,11 +420,13 @@ foreach $opt_s (@opt_s) {
       $basename =~s#\..*##;
       print "Generating $opt_P/$basename.lib.P...\n";
       open PRE, ">$opt_P/$basename.lib.P" || die "$progname: $opt_P: $!\n";
-      foreach $cellname (keys %area) {
-         print PRE "cell $cellname:";
-         print PRE " area = $area{$cellname}";
-         print PRE
-            ", leakage = $leak{$cellname}$leakunit [$method{$cellname}]\n";
+      foreach $cellname (keys %celllib) {
+         if ($celllib{$cellname} eq $opt_s) {
+            print PRE "cell $cellname:";
+            print PRE " area = $area{$cellname}";
+            print PRE
+               ", leakage = $leak{$cellname}$leakunit [$method{$cellname}]\n";
+         }
       }
       close PRE;
    }
