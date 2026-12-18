@@ -28,7 +28,7 @@ $usage=
 "usage: $progname [-hV]
        $progname [-dS] -P dir [-s lib]
        $progname [-dSicT] [-P dir] [-s lib] [-l level] [-A factor] [-L factor]
-                 [-C pat] file.v\n";
+                 [-C pat] [-t top] file.v\n";
 $help="
 This program prints the cells in a Verilog netlist and how many times each is
 instantiated in the hierarchy.
@@ -51,6 +51,7 @@ instantiated in the hierarchy.
 -l     specify maximum level depth (ignored with -c).
 -A     Multiply the area by a factor.
 -L     Multiply the leakage by a factor.
+-t     Specify a top, the default is the last module in the file.
 -T     Report total for all netlists, instead of one report per netlist.
           Cannot be used without -c or -C.
 file.v The file to be checked. If it ends in .gz it will be uncompressed first.
@@ -69,6 +70,7 @@ GetOptions(
    "c" => \$opt_c,
    "C=s" => \$opt_C,
    "P=s" => \$opt_P,
+   "t=s" => \$opt_t,
    "l=i" => \$opt_l,
    "A=f" => \$opt_A,
    "L=f" => \$opt_L) || die $usage;
@@ -617,6 +619,15 @@ sub procfile {
    close FILE;
 
    print "Counting Instances...\n";
+   # If a top was specified, we change lastmodule to point to it.
+   if ($opt_t) {
+      if ($ismodule{$opt_t} != 1) {
+         die "$progname: $opt_t: could not find module\n";
+      }
+
+      $lastmodule = $opt_t;
+   }
+   # And we can now build the hierarchy.
    @dump = ();
    ($v, $p, $a) = getinst(0, $lastmodule, "");
 
