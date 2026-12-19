@@ -27,7 +27,7 @@ $version = '$Id$' . "\n";
 $usage=
 "usage: $progname [-hV]
        $progname [-dS] -P dir [-s lib]
-       $progname [-dSicT] [-P dir] [-s lib] [-l level] [-A factor] [-L factor]
+       $progname [-dSicTQ] [-P dir] [-s lib] [-l level] [-A factor] [-L factor]
                  [-C pat] [-t top] file.v\n";
 $help="
 This program prints the cells in a Verilog netlist and how many times each is
@@ -48,6 +48,9 @@ instantiated in the hierarchy.
 -c     print report by libcell component instead of hierarchy
 -C     same as -c but can be used to send a pattern to strip the name.
          The pattern will be used will be: s/.*(pat).*/\\1/
+-Q     separate cells into sequential and combinatorial. -Q cannot be used with
+         -c. -Q also blocks the reporting of the area and power. -Q needs a
+         library to tell the types of the cells.
 -l     specify maximum level depth (ignored with -c).
 -A     Multiply the area by a factor.
 -L     Multiply the leakage by a factor.
@@ -68,6 +71,7 @@ GetOptions(
    "s=s" => \@opt_s,
    "i" => \$opt_i,
    "c" => \$opt_c,
+   "Q" => \$opt_Q,
    "C=s" => \$opt_C,
    "P=s" => \$opt_P,
    "t=s" => \$opt_t,
@@ -163,6 +167,17 @@ sub reportrow {
 }
 
 #######################################
+# sub reportseprow
+# Generates a row in the report table.
+sub reportseprow {
+   local($name, $comb, $seq, $other) = @_;
+   local($line);
+   $name = substr($name, 0, 52) if length($name) > 52;
+   $line = sprintf("%-53s %8d %8d %8d\n", $name, $comb, $seq, $other);
+   $line;
+}
+
+#######################################
 # sub generate_table
 # Generates the table with the results
 sub generate_table {
@@ -170,26 +185,38 @@ sub generate_table {
    local(%p, %a, %cnt);
    print "Generating Table...\n";
 
-   # For opt_c and opt_C we want percentages.
-   if (@opt_s>0 && $opt_c) {
+   # If we are splitting into type of cells, we use a different format.
+   if ($opt_Q) {
       $powerlabel = "power(" . $leakunit . ")";
-      printf("%-23s %19s %19s %16s\n", "Instance", "area", $powerlabel,"cells");
-      printf("%-23s %19s %19s %16s\n", "=" x 23, "=" x 19, "=" x 19, "=" x 16);
+      $maxwid = 53;
+      printf("%-${maxwid}s %8s %8s %8s\n", "Instance", "seq.", "comb.","other");
+      printf("%-${maxwid}s %8s %8s %8s\n", "=" x $maxwid, "=" x 8, "=" x 8,
+         "=" x 8);
+   }
+   # For opt_c and opt_C we want percentages.
+   elsif (@opt_s>0 && $opt_c) {
+      $powerlabel = "power(" . $leakunit . ")";
+      $maxwid = 23;
+      printf("%-${maxwid}s %19s %19s %16s\n", "Instance", "area", $powerlabel,"cells");
+      printf("%-${maxwid}s %19s %19s %16s\n", "=" x ${maxwid}, "=" x 19, "=" x 19, "=" x 16);
    } elsif ($opt_c) {
-      printf("%-63s %16s\n", "Instance", "cells");
-      printf("%-63s %16s\n", "=" x 63, "=" x 16);
+      $maxwid = 63;
+      printf("%-${maxwid}s %16s\n", "Instance", "cells");
+      printf("%-${maxwid}s %16s\n", "=" x ${maxwid}, "=" x 16);
    } elsif (@opt_s>0) {
       $powerlabel = "power(" . $leakunit . ")";
-      printf("%-50s %10s %10s %7s\n", "Instance", "area", $powerlabel, "cells");
-      printf("%-50s %10s %10s %7s\n", "=" x 50, "=" x 10, "=" x 10, "=" x 7);
+      $maxwid = 50;
+      printf("%-${maxwid}s %10s %10s %7s\n", "Instance", "area", $powerlabel, "cells");
+      printf("%-${maxwid}s %10s %10s %7s\n", "=" x ${maxwid}, "=" x 10, "=" x 10, "=" x 7);
    } else {
-      printf("%-72s %7s\n", "Instance", "cells");
-      printf("%-72s %7s\n", "=" x 72, "=" x 7);
+      $maxwid = 72;
+      printf("%-${maxwid}s %7s\n", "Instance", "cells");
+      printf("%-${maxwid}s %7s\n", "=" x ${maxwid}, "=" x 7);
    }
 
    # If we have opt_C, we are reporting the properties per cell and we defined
    # a group method. Then we need to rearrange the table a bit.
-   if ($opt_c) {
+   if ($opt_c && !${opt_Q}) {
       for $component(keys %c) {
          # We calculate the total per component type.
          $this_count = $c{$component};
@@ -213,8 +240,8 @@ sub generate_table {
       # And now we generate the report rows, for opt_C we do it per family
       if ($opt_C) {
          for $c_family(sort keys %cnt) {
-            push @dump, reportrow($c_family, $a{$c_family}, $p{$c_family},
-               $cnt{$c_family}, @opt_s>0, $a, $p, $cnt);
+            push @dump, reportrow($c_family, $a{$c_family},
+               $p{$c_family}, $cnt{$c_family}, @opt_s>0, $a, $p, $cnt);
          }
       } else {
          # For opt_c we only want a table per component.
@@ -229,7 +256,8 @@ sub generate_table {
       }
 
       # And we add the total row.
-      push @dump, reportrow("Total", $a, $p, $cnt, @opt_s>0, $a, $p, $cnt);
+      push @dump, reportrow("Total", $a, $p, $cnt, @opt_s>0, $a, $p,
+         $cnt);
    }
 
    # And now we generate the report.
@@ -288,6 +316,7 @@ foreach $opt_s (@opt_s) {
          $cellname = $1 if m/cell\s+([^:]+)/;
          $celllib{$cellname} = $opt_s;
          $area{$cellname} = $1 if m/area\s*=\s*([0-9\.\+\-e]+)/;
+         $celltype{$cellname} = $1 if m/type\s*=\s*([a-z]+)/;
          if (m/leakage\s*=\s*(\S+)([A-Za-z]+W)\s*\[(.*)\]/) {
             $leak{$cellname} = $1;
             $leakunit = $2;
@@ -297,6 +326,7 @@ foreach $opt_s (@opt_s) {
             print "cell $cellname:";
             print " area = $area{$cellname}";
             print ", leakage = $leak{$cellname}$leakunit [$method]";
+            print " type = $celltype{$cellname}";
             print "\n";
          }
          next;
@@ -366,10 +396,14 @@ foreach $opt_s (@opt_s) {
                $method{$cellname} = "default";
                $leak{$cellname} = $default_leakage_power * $leakmult;
             }
+            # If it has no type I consider it to be combinatorial.
+            if ($celltype{$cellname} eq "") { $celltype{$cellname} = 'c'; }
+            # Print statistics, if requested.
             if ($opt_S) {
                print "cell $cellname:";
                print " area = $area{$cellname}";
                print ", leakage = $leak{$cellname}$leakunit [$method{$cellname}]";
+               print ", type = $celltype{$cellname}";
                print "\n";
             }
             $cellname = "";
@@ -389,6 +423,13 @@ foreach $opt_s (@opt_s) {
       }
       if ($lvl == 2 && /^cell_leakage_power\s*:\s*(.*)\s*;/) {
          $leak{$cellname} = getnum($1) * $leakmult;
+      }
+      # We want to tag the sequential cells
+      if ($lvl == 3 &&
+            (/^ff\s*\(.*\)/ || /^ff_bank\s*\(.*\)/ ||
+            /^latch\s*\(.*\)/ || /^latch_bank\s*\(.*\)/ ||
+            /^statetable\s*\(.*\)/)) {
+         $celltype{$cellname} = 's';
       }
 
       # For leakage power groups we have three parameters to watch for: the
@@ -427,7 +468,9 @@ foreach $opt_s (@opt_s) {
             print PRE "cell $cellname:";
             print PRE " area = $area{$cellname}";
             print PRE
-               ", leakage = $leak{$cellname}$leakunit [$method{$cellname}]\n";
+               ", leakage = $leak{$cellname}$leakunit [$method{$cellname}]";
+            print PRE ", type = $celltype{$cellname}";
+            print PRE "\n";
          }
       }
       close PRE;
@@ -449,20 +492,27 @@ if (defined $opt_L) {
 sub getinst {
    local ($lvl, $this, $thisinst) = @_;
    local ($v) = 0; # Number of times
+   local ($S) = 0; # Number of sequential cells
+   local ($C) = 0; # Number of sequential cells
    local ($p) = 0; # Power
    local ($a) = 0; # Area
-   local ($m) = "";
+   local ($m) = "";# Module name
+   local ($i) = "";# Instance name
 
    # If this is not a module, then it must be a primitive component, so we
    # collect the data for it.
    if ($ismodule{$this} != 1) {
       $v = 1;
+      $S = 0 + ($celltype{$this} eq 's');
+      $C = 0 + ($celltype{$this} eq 'c');
       $p = $leak{$this};
       $a = $area{$this};
    # If we are dealing with a module we need to check the components and
    # modules in it.
    } else {
       $v = 0;
+      $S = 0;
+      $C = 0;
       $p = 0;
       $a = 0;
       # We now go down the hierarchical list
@@ -473,13 +523,17 @@ sub getinst {
 
             # Now we call the function recursively to calculate the values of
             # the subcells.
-            local($sub_v,$sub_p,$sub_a) = getinst($lvl + 1, $m, $i);
+            local($sub_v,$sub_S,$sub_C,$sub_p,$sub_a) =
+               getinst($lvl + 1, $m, $i);
             $v = $v + $sub_v;
+            $S = $S + $sub_S;
+            $C = $C + $sub_C;
             $p = $p + $sub_p;
             $a = $a + $sub_a;
             if ($opt_d) {
-               print "mod $this, inst $i -> sub (v=$sub_v, p=$sub_p, a=$sub_a) "
-                  . "-> v=$v,p=$p,a=$a\n"
+               print "mod $this, inst $i -> "
+                  .  "sub (v=$sub_v<$sub_S/$sub_C>, p=$sub_p, a=$sub_a) "
+                  . "-> v=$v(S=$S/C=$C),p=$p,a=$a\n"
             }
          }
       }
@@ -487,10 +541,12 @@ sub getinst {
       foreach $m (keys %{$cnt{$this}}) {
          # Now we call the function recursively to calculate the values of the
          # subcells.
-         local($sub_v,$sub_p,$sub_a) = getinst($lvl + 1, $m, "");
+         local($sub_v,$sub_S,$sub_C,$sub_p,$sub_a) = getinst($lvl + 1, $m, "");
          # And we increment the counters with the results for the subblock.
          # We multiply the result by the number of times the module occurs.
          $v = $v + $sub_v * $cnt{$this}{$m};
+         $S = $S + $sub_S * $cnt{$this}{$m};
+         $C = $C + $sub_C * $cnt{$this}{$m};
          $p = $p + $sub_p * $cnt{$this}{$m};
          $a = $a + $sub_a * $cnt{$this}{$m};
 
@@ -502,8 +558,9 @@ sub getinst {
 
          if ($opt_d) {
             print "mod $this obj $m -> " .
-               "sub (v=$sub_v, p=$sub_p, a=$sub_a) * $cnt{$this}{$m} " .
-               "-> v=$v,p=$p,a=$a";
+               "sub (v=$sub_v<$sub_S/$sub_C>, p=$sub_p, a=$sub_a) "
+               . "* $cnt{$this}{$m} " .
+               "-> v=$v(S=$S/C=$C),p=$p,a=$a";
             if (!$ismodule{$m}) {
                print ", c{$m} = $c{$m};";
             }
@@ -532,10 +589,14 @@ sub getinst {
 
          # We then generate the table row. If a library was given we put the
          # columns for the library data.
-         push @dump, reportrow($cln, $a*$opt_A, $p*$opt_L, $v, @opt_s>0);
+         if ($opt_Q) {
+            push @dump, reportseprow($cln, $S, $C, $v-$S-$C);
+         } else {
+            push @dump, reportrow($cln, $a*$opt_A, $p*$opt_L, $v, @opt_s>0);
+         }
       }
    }
-   $v,$p,$a;
+   $v,$S,$C,$p,$a;
 }
 
 sub procfile {
@@ -576,7 +637,7 @@ sub procfile {
 
       # When we find the endmodule we exit. We also compute the power consumed.
       if (/endmodule/) {
-         $module = ""; 
+         $module = "";
          next;
       }
       # If a line does not end in a semicolon, we merge it with the next line.
@@ -629,7 +690,7 @@ sub procfile {
    }
    # And we can now build the hierarchy.
    @dump = ();
-   ($v, $p, $a) = getinst(0, $lastmodule, "");
+   ($v, $S, $C, $p, $a) = getinst(0, $lastmodule, "");
 
    # If we want one table per netlist, we do one table here.
    generate_table() if (!$opt_T);
